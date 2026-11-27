@@ -234,14 +234,22 @@ func Test_fillPlaceholders_MachineIsolation(t *testing.T) {
 		}
 		srv.AssertExpectations(t)
 	})
-	t.Run("missing machine clears placeholders without querying", func(t *testing.T) {
-		srv := new(mocks.HeartbeatServiceMock)
-		hb := fillPlaceholders(&models.Heartbeat{Project: "<<LAST_PROJECT>>", Branch: "<<LAST_BRANCH>>", Language: "<<LAST_LANGUAGE>>"}, newPlaceholderCache(user, srv))
-		assert.Empty(t, hb.Project)
-		assert.Empty(t, hb.Branch)
-		assert.Empty(t, hb.Language)
-		assert.Empty(t, srv.Calls)
-	})
+	for name, machine := range map[string]string{"missing machine": "", "unknown machine filter sentinel": "-"} {
+		t.Run(name+" clears placeholders without querying", func(t *testing.T) {
+			srv := new(mocks.HeartbeatServiceMock)
+			cache := newPlaceholderCache(user, srv)
+			for project, wantProject := range map[string]string{"<<LAST_PROJECT>>": "", "shared": "shared"} {
+				hb := fillPlaceholders(&models.Heartbeat{
+					Machine: machine, Project: project, Branch: "<<LAST_BRANCH>>", Language: "<<LAST_LANGUAGE>>",
+				}, cache)
+				assert.Equal(t, machine, hb.Machine)
+				assert.Equal(t, wantProject, hb.Project)
+				assert.Empty(t, hb.Branch)
+				assert.Empty(t, hb.Language)
+			}
+			assert.Empty(t, srv.Calls)
+		})
+	}
 }
 
 func Test_fillPlaceholders(t *testing.T) {

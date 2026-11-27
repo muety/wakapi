@@ -240,8 +240,9 @@ func fillPlaceholders(hb *models.Heartbeat, cache *placeholderCache) *models.Hea
 		hb.ClearPlaceholders() // ignore placeholders for data sent by browser plugin
 		return hb
 	}
-	if hb.Machine == "" {
-		hb.ClearPlaceholders() // never inherit context from an unidentified machine
+	// The filters interpret "-" as an empty machine name.
+	if hb.Machine == "" || hb.Machine == "-" {
+		hb.ClearPlaceholders()
 		return hb
 	}
 
