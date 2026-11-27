@@ -154,7 +154,7 @@ func TestHeartbeatHandler_Post_Placeholders(t *testing.T) {
 
 		rec := httptest.NewRecorder()
 
-		heartbeatServiceMock.On("GetLatestByFilters", mock.Anything, mock.Anything, false).Return(&models.Heartbeat{Branch: "last-branch", Language: "last-language"}, nil).Times(2)
+		heartbeatServiceMock.On("GetLatestByFilters", mock.Anything, mock.Anything, false, mock.Anything).Return(&models.Heartbeat{Branch: "last-branch", Language: "last-language"}, nil).Times(2)
 		heartbeatServiceMock.On("InsertBatch", mock.MatchedBy(func(hbs []*models.Heartbeat) bool {
 			return len(hbs) == 3 &&
 				hbs[0].Branch == "last-branch" && hbs[0].Language == "last-language" &&
@@ -171,15 +171,15 @@ func TestHeartbeatHandler_Post_Placeholders(t *testing.T) {
 
 func TestHeartbeatHandler_Post_PlaceholderMachines(t *testing.T) {
 	cfg := config.Empty()
-	cfg.App.HeartbeatMaxAge = "168h"
+	cfg.App.HeartbeatMaxAge = "24h"
 	config.Set(cfg)
 	user := &models.User{ID: "testuser", HasData: true}
 	srv := new(mocks.HeartbeatServiceMock)
-	srv.On("GetLatestByFilters", user, models.NewFiltersWith(models.SummaryMachine, "laptop"), false).
+	srv.On("GetLatestByFilters", user, models.NewFiltersWith(models.SummaryMachine, "laptop"), false, mock.Anything).
 		Return(&models.Heartbeat{Project: "work", Branch: "work-branch", Language: "Go"}, nil).Once()
-	srv.On("GetLatestByFilters", user, models.NewFiltersWith(models.SummaryMachine, "nas"), false).
+	srv.On("GetLatestByFilters", user, models.NewFiltersWith(models.SummaryMachine, "nas"), false, mock.Anything).
 		Return(&models.Heartbeat{Project: "nas", Branch: "master", Language: "Shell"}, nil).Once()
-	srv.On("GetLatestByFilters", user, models.NewFiltersWith(models.SummaryMachine, "new-machine"), false).
+	srv.On("GetLatestByFilters", user, models.NewFiltersWith(models.SummaryMachine, "new-machine"), false, mock.Anything).
 		Return((*models.Heartbeat)(nil), nil).Once()
 	srv.On("InsertBatch", mock.MatchedBy(func(hbs []*models.Heartbeat) bool {
 		if !assert.Len(t, hbs, 6) {
@@ -212,19 +212,29 @@ func TestHeartbeatHandler_Post_PlaceholderMachines(t *testing.T) {
 	req = req.WithContext(context.WithValue(req.Context(), config.KeySharedData, config.NewSharedData()))
 	routeutils.SetPrincipal(req, user)
 	rec := httptest.NewRecorder()
+	before := time.Now()
 	NewHeartbeatApiHandler(new(mocks.UserServiceMock), srv, nil).Post(rec, req)
+	after := time.Now()
 	assert.Equal(t, http.StatusCreated, rec.Code)
 	srv.AssertExpectations(t)
+	from := srv.Calls[0].Arguments.Get(3).(time.Time)
+	assert.WithinRange(t, from, before.Add(-24*time.Hour), after.Add(-24*time.Hour))
+	for _, call := range srv.Calls {
+		if call.Method == "GetLatestByFilters" {
+			assert.Equal(t, from, call.Arguments.Get(3))
+		}
+	}
 }
 
 func Test_fillPlaceholders_MachineIsolation(t *testing.T) {
 	user := &models.User{ID: "testuser"}
 	t.Run("branch and language caches include the machine", func(t *testing.T) {
 		srv := new(mocks.HeartbeatServiceMock)
-		cache := newPlaceholderCache(user, srv)
+		from := time.Unix(100, 0)
+		cache := newPlaceholderCache(user, srv, from)
 		for _, machine := range []string{"laptop", "nas"} {
 			filters := models.NewFiltersWith(models.SummaryMachine, machine).With(models.SummaryProject, "shared")
-			srv.On("GetLatestByFilters", user, filters, false).
+			srv.On("GetLatestByFilters", user, filters, false, from).
 				Return(&models.Heartbeat{Branch: machine, Language: machine}, nil).Once()
 		}
 		for _, machine := range []string{"laptop", "nas", "laptop"} {
@@ -237,7 +247,7 @@ func Test_fillPlaceholders_MachineIsolation(t *testing.T) {
 	for name, machine := range map[string]string{"missing machine": "", "unknown machine filter sentinel": "-"} {
 		t.Run(name+" clears placeholders without querying", func(t *testing.T) {
 			srv := new(mocks.HeartbeatServiceMock)
-			cache := newPlaceholderCache(user, srv)
+			cache := newPlaceholderCache(user, srv, time.Time{})
 			for project, wantProject := range map[string]string{"<<LAST_PROJECT>>": "", "shared": "shared"} {
 				hb := fillPlaceholders(&models.Heartbeat{
 					Machine: machine, Project: project, Branch: "<<LAST_BRANCH>>", Language: "<<LAST_LANGUAGE>>",
@@ -255,12 +265,12 @@ func Test_fillPlaceholders_MachineIsolation(t *testing.T) {
 func Test_fillPlaceholders(t *testing.T) {
 	newMock := func() *mocks.HeartbeatServiceMock {
 		m := new(mocks.HeartbeatServiceMock)
-		m.On("GetLatestByFilters", mock.Anything, models.NewFiltersWith(models.SummaryMachine, "laptop"), false).Return(&models.Heartbeat{
+		m.On("GetLatestByFilters", mock.Anything, models.NewFiltersWith(models.SummaryMachine, "laptop"), false, time.Time{}).Return(&models.Heartbeat{
 			Project:  "project1",
 			Branch:   "replaced2_by_project",
 			Language: "replaced3_by_project",
 		}, nil)
-		m.On("GetLatestByFilters", mock.Anything, mock.Anything, mock.Anything).Return(&models.Heartbeat{
+		m.On("GetLatestByFilters", mock.Anything, mock.Anything, mock.Anything, time.Time{}).Return(&models.Heartbeat{
 			Project:  "must not be used",
 			Branch:   "replaced2",
 			Language: "replaced3",
@@ -277,7 +287,7 @@ func Test_fillPlaceholders(t *testing.T) {
 				Branch:   "<<LAST_BRANCH>>",
 				Language: "<<LAST_LANGUAGE>>",
 			}
-			hb = fillPlaceholders(hb, newPlaceholderCache(&models.User{}, srv))
+			hb = fillPlaceholders(hb, newPlaceholderCache(&models.User{}, srv, time.Time{}))
 
 			assert.Len(t, srv.Calls, 1)
 			filters := srv.Calls[0].Arguments.Get(1).(*models.Filters)
@@ -297,7 +307,7 @@ func Test_fillPlaceholders(t *testing.T) {
 				Branch:   "<<LAST_BRANCH>>",
 				Language: "<<LAST_LANGUAGE>>",
 			}
-			hb = fillPlaceholders(hb, newPlaceholderCache(&models.User{}, srv))
+			hb = fillPlaceholders(hb, newPlaceholderCache(&models.User{}, srv, time.Time{}))
 
 			assert.Len(t, srv.Calls, 1) // only one call because project-resolved heartbeat is reused
 
@@ -313,7 +323,7 @@ func Test_fillPlaceholders(t *testing.T) {
 				Branch:   "branch2",
 				Language: "language2",
 			}
-			hb = fillPlaceholders(hb, newPlaceholderCache(&models.User{}, srv))
+			hb = fillPlaceholders(hb, newPlaceholderCache(&models.User{}, srv, time.Time{}))
 			assert.Equal(t, "project2", hb.Project)
 			assert.Equal(t, "branch2", hb.Branch)
 			assert.Equal(t, "language2", hb.Language)
@@ -328,7 +338,7 @@ func Test_fillPlaceholders(t *testing.T) {
 				Language: "<<LAST_LANGUAGE>>",
 				Type:     "url",
 			}
-			hb = fillPlaceholders(hb, newPlaceholderCache(&models.User{}, srv))
+			hb = fillPlaceholders(hb, newPlaceholderCache(&models.User{}, srv, time.Time{}))
 			assert.Empty(t, hb.Project)
 			assert.Empty(t, hb.Branch)
 			assert.Empty(t, hb.Language)
@@ -342,7 +352,7 @@ func Test_fillPlaceholders(t *testing.T) {
 				Branch:   "<<LAST_BRANCH>>",
 				Language: "<<LAST_LANGUAGE>>",
 			}
-			hb = fillPlaceholders(hb, newPlaceholderCache(&models.User{}, srv))
+			hb = fillPlaceholders(hb, newPlaceholderCache(&models.User{}, srv, time.Time{}))
 			assert.Len(t, srv.Calls, 1)
 			assert.Equal(t, "project3", srv.Calls[0].Arguments.Get(1).(*models.Filters).Project[0])
 			assert.Equal(t, "replaced2", hb.Branch)
@@ -351,7 +361,7 @@ func Test_fillPlaceholders(t *testing.T) {
 
 		t.Run("should dedupe lookups across heartbeats sharing a cache", func(t *testing.T) {
 			srv := newMock()
-			cache := newPlaceholderCache(&models.User{}, srv)
+			cache := newPlaceholderCache(&models.User{}, srv, time.Time{})
 
 			hb1 := fillPlaceholders(&models.Heartbeat{Machine: "laptop", Project: "project3", Branch: "<<LAST_BRANCH>>", Language: "<<LAST_LANGUAGE>>"}, cache)
 			hb2 := fillPlaceholders(&models.Heartbeat{Machine: "laptop", Project: "project3", Branch: "<<LAST_BRANCH>>"}, cache)
@@ -368,7 +378,7 @@ func Test_fillPlaceholders(t *testing.T) {
 
 		t.Run("should dedupe latest-by-machine lookups across heartbeats", func(t *testing.T) {
 			srv := newMock()
-			cache := newPlaceholderCache(&models.User{}, srv)
+			cache := newPlaceholderCache(&models.User{}, srv, time.Time{})
 
 			hb1 := fillPlaceholders(&models.Heartbeat{Machine: "laptop", Project: "<<LAST_PROJECT>>"}, cache)
 			hb2 := fillPlaceholders(&models.Heartbeat{Machine: "laptop", Project: "<<LAST_PROJECT>>"}, cache)

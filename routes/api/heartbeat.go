@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"time"
 
 	"github.com/duke-git/lancet/v2/condition"
 	"github.com/go-chi/chi/v5"
@@ -84,7 +85,8 @@ func (h *HeartbeatApiHandler) Post(w http.ResponseWriter, r *http.Request) {
 	parsedHeader, _ := utils.ParseUserAgent(userAgentHeader)
 	machineNameHeader := r.Header.Get("X-Machine-Name")
 
-	phCache := newPlaceholderCache(user, h.heartbeatSrvc)
+	maxAge := h.config.App.HeartbeatsMaxAge()
+	phCache := newPlaceholderCache(user, h.heartbeatSrvc, time.Now().Add(-maxAge))
 	creationResults := make(v1.HeartbeatCreationResults, len(heartbeats))
 	validHeartbeats := make([]*models.Heartbeat, 0, len(heartbeats))
 
@@ -127,7 +129,7 @@ func (h *HeartbeatApiHandler) Post(w http.ResponseWriter, r *http.Request) {
 		hb.AIModel = aiModel
 		hb.UserAgent = userAgent
 
-		if !hb.Valid() || !hb.Timely(h.config.App.HeartbeatsMaxAge()) {
+		if !hb.Valid() || !hb.Timely(maxAge) {
 			creationResults[i] = &v1.HeartbeatCreationResult{
 				Status: http.StatusBadRequest,
 				Data:   &v1.HeartbeatResponseData{Error: "invalid heartbeat object"},
@@ -185,6 +187,7 @@ func makeBulkResponse(results []*v1.HeartbeatCreationResult) *v1.HeartbeatRespon
 type placeholderCache struct {
 	user            *models.User
 	srv             services.IHeartbeatService
+	from            time.Time
 	latest          map[string]*models.Heartbeat
 	latestByProject map[placeholderProjectKey]*models.Heartbeat
 }
@@ -194,10 +197,11 @@ type placeholderProjectKey struct {
 	project string
 }
 
-func newPlaceholderCache(user *models.User, srv services.IHeartbeatService) *placeholderCache {
+func newPlaceholderCache(user *models.User, srv services.IHeartbeatService, from time.Time) *placeholderCache {
 	return &placeholderCache{
 		user:            user,
 		srv:             srv,
+		from:            from,
 		latest:          make(map[string]*models.Heartbeat),
 		latestByProject: make(map[placeholderProjectKey]*models.Heartbeat),
 	}
@@ -207,7 +211,7 @@ func (c *placeholderCache) getLatest(machine string) *models.Heartbeat {
 	if latest, ok := c.latest[machine]; ok {
 		return latest
 	}
-	latest, err := c.srv.GetLatestByFilters(c.user, models.NewFiltersWith(models.SummaryMachine, machine), false)
+	latest, err := c.srv.GetLatestByFilters(c.user, models.NewFiltersWith(models.SummaryMachine, machine), false, c.from)
 	if err != nil {
 		return nil
 	}
@@ -221,7 +225,7 @@ func (c *placeholderCache) getLatestByProject(machine, project string) *models.H
 		return latest
 	}
 	filters := models.NewFiltersWith(models.SummaryMachine, machine).With(models.SummaryProject, project)
-	latest, err := c.srv.GetLatestByFilters(c.user, filters, false)
+	latest, err := c.srv.GetLatestByFilters(c.user, filters, false, c.from)
 	if err != nil {
 		return nil
 	}

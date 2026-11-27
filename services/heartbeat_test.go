@@ -135,15 +135,15 @@ func (suite *HeartbeatServiceTestSuite) TestHeartbeatService_LatestCacheNotEager
 
 func (suite *HeartbeatServiceTestSuite) TestHeartbeatService_LatestCacheKeepsProjectDimensionInSync() {
 	repoResult := createTestHeartbeatAt(1, suite.user.ID, "p1", time.Unix(100, 0))
-	suite.HeartbeatRepository.On("GetLatestByFilters", suite.user, map[string][]string{"project": {"p1"}}).Return(repoResult, nil).Once()
+	suite.HeartbeatRepository.On("GetLatestByFilters", suite.user, map[string][]string{"project": {"p1"}}, time.Time{}).Return(repoResult, nil).Once()
 
-	_, err := suite.sut.GetLatestByFilters(suite.user, models.NewFiltersWith(models.SummaryProject, "p1"), false)
+	_, err := suite.sut.GetLatestByFilters(suite.user, models.NewFiltersWith(models.SummaryProject, "p1"), false, time.Time{})
 	suite.Require().NoError(err)
 
 	suite.publishHeartbeat(createTestHeartbeatAt(2, suite.user.ID, "p1", time.Unix(200, 0)))
 
 	suite.Eventually(func() bool {
-		result, err := suite.sut.GetLatestByFilters(suite.user, models.NewFiltersWith(models.SummaryProject, "p1"), false)
+		result, err := suite.sut.GetLatestByFilters(suite.user, models.NewFiltersWith(models.SummaryProject, "p1"), false, time.Time{})
 		return err == nil && result.ID == 2
 	}, 2*time.Second, 20*time.Millisecond)
 
@@ -152,49 +152,71 @@ func (suite *HeartbeatServiceTestSuite) TestHeartbeatService_LatestCacheKeepsPro
 
 func (suite *HeartbeatServiceTestSuite) TestHeartbeatService_GetLatestByFilters_CachesSingleProjectFilter() {
 	repoResult := createTestHeartbeatAt(1, suite.user.ID, "p1", time.Unix(100, 0))
-	suite.HeartbeatRepository.On("GetLatestByFilters", suite.user, map[string][]string{"project": {"p1"}}).Return(repoResult, nil)
+	suite.HeartbeatRepository.On("GetLatestByFilters", suite.user, map[string][]string{"project": {"p1"}}, time.Time{}).Return(repoResult, nil)
 
 	for range 2 {
-		result, err := suite.sut.GetLatestByFilters(suite.user, models.NewFiltersWith(models.SummaryProject, "p1"), false)
+		result, err := suite.sut.GetLatestByFilters(suite.user, models.NewFiltersWith(models.SummaryProject, "p1"), false, time.Time{})
 		suite.Require().NoError(err)
 		suite.Equal(uint64(1), result.ID)
 	}
 
-	result, err := suite.sut.GetLatestByFilters(suite.user, models.NewFiltersWith(models.SummaryProject, "p1"), true)
+	result, err := suite.sut.GetLatestByFilters(suite.user, models.NewFiltersWith(models.SummaryProject, "p1"), true, time.Time{})
 	suite.Require().NoError(err)
 	suite.Equal(uint64(1), result.ID)
 
 	suite.HeartbeatRepository.AssertNumberOfCalls(suite.T(), "GetLatestByFilters", 2)
 }
 
+func (suite *HeartbeatServiceTestSuite) TestHeartbeatService_GetLatestByFilters_BypassesCacheWithCutoff() {
+	filters := models.NewFiltersWith(models.SummaryProject, "p1")
+	columns := map[string][]string{"project": {"p1"}}
+	from := time.Unix(200, 0)
+	old := createTestHeartbeatAt(1, suite.user.ID, "p1", time.Unix(100, 0))
+	suite.HeartbeatRepository.On("GetLatestByFilters", suite.user, columns, time.Time{}).Return(old, nil).Once()
+	suite.HeartbeatRepository.On("GetLatestByFilters", suite.user, columns, from).Return((*models.Heartbeat)(nil), nil).Once()
+
+	result, err := suite.sut.GetLatestByFilters(suite.user, filters, false, time.Time{})
+	suite.Require().NoError(err)
+	suite.Equal(old, result)
+
+	result, err = suite.sut.GetLatestByFilters(suite.user, filters, false, from)
+	suite.Require().NoError(err)
+	suite.Nil(result)
+
+	result, err = suite.sut.GetLatestByFilters(suite.user, filters, false, time.Time{})
+	suite.Require().NoError(err)
+	suite.Equal(old, result)
+	suite.HeartbeatRepository.AssertExpectations(suite.T())
+}
+
 func (suite *HeartbeatServiceTestSuite) TestHeartbeatService_GetLatestByFilters_FallsThroughForOtherFilterings() {
 	repoResult := createTestHeartbeatAt(1, suite.user.ID, "p1", time.Unix(100, 0))
-	suite.HeartbeatRepository.On("GetLatestByFilters", mock.Anything, mock.Anything).Return(repoResult, nil)
+	suite.HeartbeatRepository.On("GetLatestByFilters", mock.Anything, mock.Anything, time.Time{}).Return(repoResult, nil)
 
 	// multiple projects in the filter
 	for range 2 {
-		_, err := suite.sut.GetLatestByFilters(suite.user, models.NewFilterWithMultiple(models.SummaryProject, []string{"p1", "p2"}), false)
+		_, err := suite.sut.GetLatestByFilters(suite.user, models.NewFilterWithMultiple(models.SummaryProject, []string{"p1", "p2"}), false, time.Time{})
 		suite.Require().NoError(err)
 	}
 
 	// project combined with another filter type
 	for range 2 {
-		_, err := suite.sut.GetLatestByFilters(suite.user, models.NewFiltersWith(models.SummaryProject, "p1").With(models.SummaryLanguage, "Go"), false)
+		_, err := suite.sut.GetLatestByFilters(suite.user, models.NewFiltersWith(models.SummaryProject, "p1").With(models.SummaryLanguage, "Go"), false, time.Time{})
 		suite.Require().NoError(err)
 	}
 
 	// language-only filter
-	_, err := suite.sut.GetLatestByFilters(suite.user, models.NewFiltersWith(models.SummaryLanguage, "Go"), false)
+	_, err := suite.sut.GetLatestByFilters(suite.user, models.NewFiltersWith(models.SummaryLanguage, "Go"), false, time.Time{})
 	suite.Require().NoError(err)
 
 	suite.HeartbeatRepository.AssertNumberOfCalls(suite.T(), "GetLatestByFilters", 5)
 }
 
 func (suite *HeartbeatServiceTestSuite) TestHeartbeatService_GetLatestByFilters_CachesMissingRows() {
-	suite.HeartbeatRepository.On("GetLatestByFilters", suite.user, map[string][]string{"project": {"p1"}}).Return((*models.Heartbeat)(nil), nil).Once()
+	suite.HeartbeatRepository.On("GetLatestByFilters", suite.user, map[string][]string{"project": {"p1"}}, time.Time{}).Return((*models.Heartbeat)(nil), nil).Once()
 
 	for range 2 {
-		result, err := suite.sut.GetLatestByFilters(suite.user, models.NewFiltersWith(models.SummaryProject, "p1"), false)
+		result, err := suite.sut.GetLatestByFilters(suite.user, models.NewFiltersWith(models.SummaryProject, "p1"), false, time.Time{})
 		suite.Require().NoError(err)
 		suite.Nil(result)
 	}
@@ -205,7 +227,7 @@ func (suite *HeartbeatServiceTestSuite) TestHeartbeatService_GetLatestByFilters_
 	suite.publishHeartbeat(createTestHeartbeatAt(2, suite.user.ID, "p1", time.Unix(200, 0)))
 
 	suite.Eventually(func() bool {
-		result, err := suite.sut.GetLatestByFilters(suite.user, models.NewFiltersWith(models.SummaryProject, "p1"), false)
+		result, err := suite.sut.GetLatestByFilters(suite.user, models.NewFiltersWith(models.SummaryProject, "p1"), false, time.Time{})
 		return err == nil && result != nil && result.ID == 2
 	}, 2*time.Second, 20*time.Millisecond)
 

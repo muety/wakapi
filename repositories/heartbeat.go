@@ -185,12 +185,15 @@ func (r *HeartbeatRepository) StreamWithinByFilters(from, to time.Time, user *mo
 	return out, nil
 }
 
-func (r *HeartbeatRepository) GetLatestByFilters(user *models.User, filterMap map[string][]string) (*models.Heartbeat, error) {
+func (r *HeartbeatRepository) GetLatestByFilters(user *models.User, filterMap map[string][]string, from time.Time) (*models.Heartbeat, error) {
 	var heartbeat *models.Heartbeat
 
 	q := r.db.Model(&models.Heartbeat{}).Where(&models.Heartbeat{UserID: user.ID})
 	q = r.queryAddTimeSorting(q, true)
 	q = filteredQuery(q, filterMap)
+	if !from.IsZero() {
+		q = q.Where("time >= ?", models.CustomTime(from.Local()))
+	}
 
 	if err := q.Limit(1).Scan(&heartbeat).Error; err != nil {
 		return nil, err
