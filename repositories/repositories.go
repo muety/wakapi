@@ -34,7 +34,7 @@ type IHeartbeatRepository interface {
 	GetAll() ([]*models.Heartbeat, error)
 	GetWithin(time.Time, time.Time, *models.User) ([]*models.Heartbeat, error)
 	GetAllWithinByFilters(time.Time, time.Time, *models.User, map[string][]string) ([]*models.Heartbeat, error)
-	GetLatestByFilters(*models.User, map[string][]string) (*models.Heartbeat, error)
+	GetLatestByFilters(*models.User, map[string][]string, time.Time) (*models.Heartbeat, error)
 	GetFirstAll() ([]*models.TimeByUser, error)
 	GetLastAll() ([]*models.TimeByUser, error)
 	GetRangeByUser(*models.User) (*models.RangeByUser, error)
