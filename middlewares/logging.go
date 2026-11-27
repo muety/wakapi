@@ -6,24 +6,29 @@ package middlewares
 import (
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 )
 
-type logFunc func(string, ...interface{})
+type logFunc func(string, ...any)
 
 type LoggingMiddleware struct {
 	handler         http.Handler
 	logFunc         logFunc
 	excludePrefixes []string
+	logQueryStrings bool
 }
 
-func NewLoggingMiddleware(logFunc logFunc, excludePrefixes []string) func(http.Handler) http.Handler {
+var sensitiveQueryParams = []string{"api_key", "code"} // see https://github.com/muety/wakapi/issues/1015
+
+func NewLoggingMiddleware(logFunc logFunc, excludePrefixes []string, logQueryStrings bool) func(http.Handler) http.Handler {
 	return func(h http.Handler) http.Handler {
 		return &LoggingMiddleware{
 			handler:         h,
 			logFunc:         logFunc,
 			excludePrefixes: excludePrefixes,
+			logQueryStrings: logQueryStrings,
 		}
 	}
 }
@@ -46,12 +51,33 @@ func (lg *LoggingMiddleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	lg.logFunc("[request]",
 		"status", ww.Status(),
 		"method", r.Method,
-		"uri", r.URL.String(),
+		"uri", filterUrlParams(r, lg.logQueryStrings),
 		"duration", duration,
 		"bytes", ww.BytesWritten(),
 		"addr", readUserIP(r),
 		"user", readUserID(r),
 	)
+}
+
+func filterUrlParams(r *http.Request, withQuery bool) string {
+	u := *r.URL
+	if !withQuery {
+		u.RawQuery = ""
+	} else if u.RawQuery != "" {
+		u.RawQuery = redactRawQuery(u.RawQuery)
+	}
+	return u.String()
+}
+
+func redactRawQuery(rawQuery string) string {
+	pairs := strings.Split(rawQuery, "&")
+	for i, pair := range pairs {
+		key, _, _ := strings.Cut(pair, "=")
+		if slices.Contains(sensitiveQueryParams, key) {
+			pairs[i] = key + "=REDACTED"
+		}
+	}
+	return strings.Join(pairs, "&")
 }
 
 func readUserIP(r *http.Request) string {

@@ -3,10 +3,13 @@ package services
 import (
 	"errors"
 	"testing"
+	"time"
 
+	"github.com/jellydator/ttlcache/v3"
+	"github.com/leandro-lugaresi/hub"
+	"github.com/muety/wakapi/config"
 	"github.com/muety/wakapi/mocks"
 	"github.com/muety/wakapi/models"
-	"github.com/patrickmn/go-cache"
 	"github.com/stretchr/testify/suite"
 )
 
@@ -84,15 +87,15 @@ func (suite *UserServiceTestSuite) TestUserService_GetByEmptyKey_Failed() {
 func (suite *UserServiceTestSuite) TestUserService_GetByKeyFromCache_Success() {
 	userCached := &models.User{ID: TestUserID, ApiKey: "cached-key"}
 
-	userCache := cache.New(cache.NoExpiration, cache.NoExpiration)
-	userCache.SetDefault("key_"+TestAPIKey+"_false", userCached)
+	userCache := ttlcache.New[string, any](ttlcache.WithTTL[string, any](ttlcache.NoTTL))
+	userCache.Set("key_"+TestAPIKey+"_false", userCached, ttlcache.DefaultTTL)
 
 	sut := &UserService{cache: userCache}
 
 	result, err := sut.GetUserByKey(TestAPIKey, false)
 	suite.Nil(err)
 	suite.NotNil(result)
-	suite.Equal(1, userCache.ItemCount())
+	suite.Equal(1, userCache.Len())
 	suite.Equal(userCached, result)
 	suite.Equal(userCached.ApiKey, result.ApiKey)
 }
@@ -186,4 +189,138 @@ func (suite *UserServiceTestSuite) TestUserService_GetUserByKey_ReadOnlyKeyCache
 	userFullAccess, err := sut.GetUserByKey(TestAPIKey, true)
 	suite.Nil(userFullAccess)
 	suite.NotNil(err)
+}
+
+func (suite *UserServiceTestSuite) TestUserService_GetUserById_CacheRetrievalAndFlushUserCache() {
+	sut := NewUserService(suite.KeyValueService, suite.MailService, suite.ApiKeyService, suite.UserRepo)
+
+	suite.UserRepo.On("FindOne", models.User{ID: TestUserID}).Return(suite.TestUser, nil).Once()
+
+	// 1. Initial retrieval - cache miss, repository called once
+	user, err := sut.GetUserById(TestUserID)
+	suite.Nil(err)
+	suite.Equal(suite.TestUser, user)
+
+	// 2. Second retrieval - cache hit, repository FindOne is not called again
+	userCached, err := sut.GetUserById(TestUserID)
+	suite.Nil(err)
+	suite.Equal(suite.TestUser, userCached)
+	suite.UserRepo.AssertNumberOfCalls(suite.T(), "FindOne", 1)
+
+	// 3. Evict cache via FlushUserCache
+	sut.FlushUserCache(TestUserID)
+
+	// 4. Setup mock expectation for repository call after eviction
+	suite.UserRepo.On("FindOne", models.User{ID: TestUserID}).Return(suite.TestUser, nil).Once()
+
+	// 5. Third retrieval after eviction - repository called again
+	userReloaded, err := sut.GetUserById(TestUserID)
+	suite.Nil(err)
+	suite.Equal(suite.TestUser, userReloaded)
+	suite.UserRepo.AssertNumberOfCalls(suite.T(), "FindOne", 2)
+}
+
+func (suite *UserServiceTestSuite) TestUserService_ApiKeyDeleteEvent_FlushesUserCache() {
+	sut, eventBus := suite.createSut()
+
+	const deletedApiKey = "additional-key-to-be-deleted"
+	otherUser := &models.User{ID: "other-user", ApiKey: "other-key"}
+
+	suite.UserRepo.On("FindOne", models.User{ApiKey: deletedApiKey}).Return(nil, errors.New("not found"))
+	suite.ApiKeyService.On("GetByApiKey", deletedApiKey, false).Return(&models.ApiKey{ApiKey: deletedApiKey, UserID: TestUserID, User: suite.TestUser}, nil)
+	suite.UserRepo.On("FindOne", models.User{ID: otherUser.ID}).Return(otherUser, nil)
+
+	// 1. Prime cache: look up test user via their additional API key and another user by id
+	userByKey, err := sut.GetUserByKey(deletedApiKey, false)
+	suite.Nil(err)
+	suite.Equal(suite.TestUser, userByKey)
+
+	other, err := sut.GetUserById(otherUser.ID)
+	suite.Nil(err)
+	suite.Equal(otherUser, other)
+
+	// 2. Simulate deletion of the additional API key, as published by ApiKeyService.Delete()
+	eventBus.Publish(hub.Message{
+		Name: config.EventApiKeyDelete,
+		Fields: map[string]interface{}{
+			config.FieldPayload: &models.ApiKey{ApiKey: deletedApiKey, UserID: TestUserID},
+			config.FieldUserId:  TestUserID,
+		},
+	})
+
+	// 3. The event subscriber should flush all cache entries of the affected user ...
+	suite.Eventually(func() bool {
+		return sut.cache.Get("key_"+deletedApiKey+"_false") == nil
+	}, 2*time.Second, 20*time.Millisecond)
+
+	// ... while leaving other users' cache entries untouched
+	suite.NotNil(sut.cache.Get("id_" + otherUser.ID))
+
+	// 4. Re-lookup by the deleted key must hit the services again instead of returning stale cache
+	userReloaded, err := sut.GetUserByKey(deletedApiKey, false)
+	suite.Nil(err)
+	suite.Equal(suite.TestUser, userReloaded)
+	suite.ApiKeyService.AssertNumberOfCalls(suite.T(), "GetByApiKey", 2)
+}
+
+func (suite *UserServiceTestSuite) TestUserService_FlushCache() {
+	sut := NewUserService(suite.KeyValueService, suite.MailService, suite.ApiKeyService, suite.UserRepo)
+
+	suite.UserRepo.On("FindOne", models.User{ID: TestUserID}).Return(suite.TestUser, nil).Once()
+
+	// Populate cache
+	_, err := sut.GetUserById(TestUserID)
+	suite.Nil(err)
+	suite.NotZero(sut.cache.Len())
+
+	// Flush cache
+	sut.FlushCache()
+	suite.Zero(sut.cache.Len())
+}
+
+func (suite *UserServiceTestSuite) TestUserService_CacheTTLEviction() {
+	shortCache := ttlcache.New[string, any](
+		ttlcache.WithTTL[string, any](50*time.Millisecond),
+		ttlcache.WithDisableTouchOnHit[string, any](),
+	)
+	go shortCache.Start()
+	defer shortCache.Stop()
+
+	sut := &UserService{
+		cache:      shortCache,
+		repository: suite.UserRepo,
+	}
+
+	suite.UserRepo.On("FindOne", models.User{ID: TestUserID}).Return(suite.TestUser, nil).Twice()
+
+	// 1. Initial retrieval - cache miss
+	user1, err := sut.GetUserById(TestUserID)
+	suite.Nil(err)
+	suite.Equal(suite.TestUser, user1)
+	suite.UserRepo.AssertNumberOfCalls(suite.T(), "FindOne", 1)
+
+	// 2. Immediate retrieval - cache hit
+	userCached, err := sut.GetUserById(TestUserID)
+	suite.Nil(err)
+	suite.Equal(suite.TestUser, userCached)
+	suite.UserRepo.AssertNumberOfCalls(suite.T(), "FindOne", 1)
+
+	// 3. Wait for TTL to expire
+	time.Sleep(100 * time.Millisecond)
+
+	// 4. Retrieval after TTL - cache expired, repo called again
+	userExpired, err := sut.GetUserById(TestUserID)
+	suite.Nil(err)
+	suite.Equal(suite.TestUser, userExpired)
+	suite.UserRepo.AssertNumberOfCalls(suite.T(), "FindOne", 2)
+}
+
+func (suite *UserServiceTestSuite) createSut() (*UserService, *hub.Hub) {
+	// Same rationale as SummaryServiceTestSuite.createSut: instantiate the service against an
+	// isolated event bus to avoid cross-talk with subscribers of other tests / services sharing the global hub.
+	originalEventBus := config.EventBus()
+	defer config.SetEventBus(originalEventBus)
+	eventBus := hub.New()
+	config.SetEventBus(eventBus)
+	return NewUserService(suite.KeyValueService, suite.MailService, suite.ApiKeyService, suite.UserRepo), eventBus
 }

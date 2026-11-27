@@ -181,6 +181,7 @@ type serverConfig struct {
 	ListenSocketMode uint32   `yaml:"listen_socket_mode" default:"0666" env:"WAKAPI_LISTEN_SOCKET_MODE"`
 	TimeoutSec       int      `yaml:"timeout_sec" default:"30" env:"WAKAPI_TIMEOUT_SEC"`
 	LogFormat        string   `yaml:"log_format" default:"text" env:"WAKAPI_LOG_FORMAT"`
+	LogQueryStrings  bool     `yaml:"log_query_strings" default:"true" env:"WAKAPI_LOG_QUERY_STRINGS"`
 	BasePath         string   `yaml:"base_path" default:"/" env:"WAKAPI_BASE_PATH"`
 	PublicUrl        string   `yaml:"public_url" default:"http://localhost:3000" env:"WAKAPI_PUBLIC_URL"`
 	PublicNetUrl     *url.URL `yaml:"-"`
@@ -293,7 +294,7 @@ func (c *Config) createCookie(name, value, path string, maxAge int) *http.Cookie
 		path = "/"
 	}
 
-	return &http.Cookie{
+	cookie := &http.Cookie{
 		Name:     name,
 		Value:    value,
 		Path:     path,
@@ -302,6 +303,14 @@ func (c *Config) createCookie(name, value, path string, maxAge int) *http.Cookie
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
 	}
+
+	if maxAge > 0 {
+		cookie.Expires = time.Now().Add(time.Duration(maxAge) * time.Second)
+	} else if maxAge < 0 {
+		cookie.Expires = time.Unix(0, 0)
+	}
+
+	return cookie
 }
 
 func (c *Config) IsDev() bool {
