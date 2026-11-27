@@ -281,7 +281,7 @@ func main() {
 			"/service-worker.js",
 			"/api/health",
 			"/api/avatar",
-		}),
+		}, config.Server.LogQueryStrings),
 	)
 	if config.Sentry.Dsn != "" {
 		router.Use(middlewares.NewSentryMiddleware())
