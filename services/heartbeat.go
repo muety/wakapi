@@ -234,14 +234,15 @@ func (srv *HeartbeatService) GetLatestByOriginAndUser(origin string, user *model
 	return srv.repository.GetLatestByOriginAndUser(origin, user)
 }
 
-func (srv *HeartbeatService) GetLatestByFilters(user *models.User, filters *models.Filters, skipCache bool) (*models.Heartbeat, error) {
+func (srv *HeartbeatService) GetLatestByFilters(user *models.User, filters *models.Filters, skipCache bool, from time.Time) (*models.Heartbeat, error) {
 	columnMap := srv.filtersToColumnMap(filters)
 
 	// cached because see above (GetLatestByUser); cache misses are served by idx_user_project_time
 	projectFilter, isSingleProjectFilter := isSingleProjectFilter(columnMap)
+	cacheable := isSingleProjectFilter && from.IsZero()
 	cacheKey := srv.latestByProjectCacheKey(user.ID, projectFilter)
 
-	if isSingleProjectFilter && !skipCache {
+	if cacheable && !skipCache {
 		if item := srv.cache.Get(cacheKey); item != nil {
 			srv.cacheLock.RLock()
 			defer srv.cacheLock.RUnlock()
@@ -249,12 +250,12 @@ func (srv *HeartbeatService) GetLatestByFilters(user *models.User, filters *mode
 		}
 	}
 
-	heartbeat, err := srv.repository.GetLatestByFilters(user, columnMap)
+	heartbeat, err := srv.repository.GetLatestByFilters(user, columnMap, from)
 	if err != nil {
 		return nil, err
 	}
 
-	if isSingleProjectFilter {
+	if cacheable {
 		srv.cacheLock.Lock()
 		defer srv.cacheLock.Unlock()
 		if heartbeat != nil {
