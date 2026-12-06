@@ -239,7 +239,6 @@ func (srv *HeartbeatService) GetLatestByFilters(user *models.User, filters *mode
 
 	// cached because see above (GetLatestByUser); cache misses are served by idx_user_project_time
 	projectFilter, isSingleProjectFilter := isSingleProjectFilter(columnMap)
-	// The project cache does not distinguish bounded lookups from all-time lookups.
 	cacheable := isSingleProjectFilter && from.IsZero()
 	cacheKey := srv.latestByProjectCacheKey(user.ID, projectFilter)
 

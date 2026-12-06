@@ -171,7 +171,7 @@ func TestHeartbeatHandler_Post_Placeholders(t *testing.T) {
 
 func TestHeartbeatHandler_Post_PlaceholderMachines(t *testing.T) {
 	cfg := config.Empty()
-	cfg.App.HeartbeatMaxAge = "24h"
+	cfg.App.HeartbeatMaxAge = "168h" // deliberately different from placeholderMaxAge
 	config.Set(cfg)
 	user := &models.User{ID: "testuser", HasData: true}
 	srv := new(mocks.HeartbeatServiceMock)
@@ -218,7 +218,7 @@ func TestHeartbeatHandler_Post_PlaceholderMachines(t *testing.T) {
 	assert.Equal(t, http.StatusCreated, rec.Code)
 	srv.AssertExpectations(t)
 	from := srv.Calls[0].Arguments.Get(3).(time.Time)
-	assert.WithinRange(t, from, before.Add(-24*time.Hour), after.Add(-24*time.Hour))
+	assert.WithinRange(t, from, before.Add(-placeholderMaxAge), after.Add(-placeholderMaxAge))
 	for _, call := range srv.Calls {
 		if call.Method == "GetLatestByFilters" {
 			assert.Equal(t, from, call.Arguments.Get(3))

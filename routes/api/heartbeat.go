@@ -19,6 +19,8 @@ import (
 	"github.com/muety/wakapi/utils"
 )
 
+const placeholderMaxAge = 24 * time.Hour
+
 type HeartbeatApiHandler struct {
 	config              *conf.Config
 	userSrvc            services.IUserService
@@ -86,7 +88,7 @@ func (h *HeartbeatApiHandler) Post(w http.ResponseWriter, r *http.Request) {
 	machineNameHeader := r.Header.Get("X-Machine-Name")
 
 	maxAge := h.config.App.HeartbeatsMaxAge()
-	phCache := newPlaceholderCache(user, h.heartbeatSrvc, time.Now().Add(-maxAge))
+	phCache := newPlaceholderCache(user, h.heartbeatSrvc, time.Now().Add(-placeholderMaxAge))
 	creationResults := make(v1.HeartbeatCreationResults, len(heartbeats))
 	validHeartbeats := make([]*models.Heartbeat, 0, len(heartbeats))
 
@@ -244,8 +246,7 @@ func fillPlaceholders(hb *models.Heartbeat, cache *placeholderCache) *models.Hea
 		hb.ClearPlaceholders() // ignore placeholders for data sent by browser plugin
 		return hb
 	}
-	// The filters interpret "-" as an empty machine name.
-	if hb.Machine == "" || hb.Machine == "-" {
+	if hb.Machine == "" || hb.Machine == "-" { // the filters interpret "-" as an empty machine name
 		hb.ClearPlaceholders()
 		return hb
 	}
