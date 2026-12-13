@@ -552,7 +552,7 @@ function draw(subselection) {
                         data[i] = [+fromTime - pre, +toTime - pre, `${fromTime.toLocaleTimeString()} - ${toTime.toLocaleTimeString()} (${(cur.duration / 1e9).toString().toHHMMSS()})`]
                         pre = +toTime
 
-                        if (data[i] < 0) {
+                        if (data[i][0] < 0) {
                             // this shouldn't happen since backend should be merging overlapping intervals, but since golang's duration is in nanosecond (1s=1e9) while javascript's date is in millisecond (1s=1e3), there might be some edge cases where due to rounding errors, the duration are overlapping, which causes the from_time to be before the previous to_time, thus resulting in negative duration for the current bar. In that case, we just set the duration to 0 to avoid showing negative bar.
                             console.warn(`Negative duration for project ${project} at index ${i}, likely due to rounding errors. Setting duration to 0.`)
                             data[i][0] = 0
