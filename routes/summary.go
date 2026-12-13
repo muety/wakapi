@@ -18,10 +18,9 @@ import (
 )
 
 const (
-	dailyStatsMinRangeDays = 3
-	dailyStatsMaxRangeDays = 31
-	// the hourly breakdown chart is hidden above this many (merged) segments
-	maxHourlyBreakdownItems = 200
+	dailyStatsMinRangeDays  = 3
+	dailyStatsMaxRangeDays  = 31
+	maxHourlyBreakdownItems = 200 // the hourly breakdown chart is hidden above this many (merged) segments
 )
 
 type SummaryHandler struct {
