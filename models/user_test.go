@@ -21,6 +21,14 @@ func TestUser_TZ(t *testing.T) {
 	assert.InDelta(t, time.Duration(offset2*int(time.Second)), sut2.TZOffset(), float64(1*time.Second))
 }
 
+func TestUser_TZCaching(t *testing.T) {
+	// See https://github.com/muety/wakapi/issues/1018
+	sut := &User{Location: "Europe/Berlin"}
+	tz1 := sut.TZ()
+	tz2 := sut.TZ()
+	assert.Same(t, tz1, tz2)
+}
+
 func TestUser_MinDataAge(t *testing.T) {
 	c := conf.Load("", "")
 

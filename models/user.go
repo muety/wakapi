@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/dchest/captcha"
@@ -140,14 +141,20 @@ func (u *User) Identity() string {
 	return u.ID
 }
 
+var tzCache sync.Map // see https://github.com/muety/wakapi/issues/1018).
+
 func (u *User) TZ() *time.Location {
 	if u.Location == "" {
 		u.Location = "Local"
+	}
+	if cached, ok := tzCache.Load(u.Location); ok {
+		return cached.(*time.Location)
 	}
 	tz, err := time.LoadLocation(u.Location)
 	if err != nil {
 		return time.Local
 	}
+	tzCache.Store(u.Location, tz)
 	return tz
 }
 
