@@ -167,3 +167,71 @@ func TestInitOpenIDConnectNormalizesProviderNames(t *testing.T) {
 	assert.Equal(t, "authentik", cfg.Security.OidcProviders[0].Name)
 	assert.Equal(t, []string{"authentik"}, cfg.Security.ListOidcProviders())
 }
+
+func TestResolveUsePKCE(t *testing.T) {
+	testCases := []struct {
+		name       string
+		mode       string
+		advertised []string
+		expected   bool
+	}{
+		{"auto with s256 advertised", "", []string{"plain", "S256"}, true},
+		{"auto without s256 advertised", "auto", []string{"plain"}, false},
+		{"auto with nothing advertised", "auto", nil, false},
+		{"always despite nothing advertised", "always", nil, true},
+		{"never despite s256 advertised", "never", []string{"S256"}, false},
+		{"mode is case-insensitive", "ALWAYS", nil, true},
+		{"unknown mode falls back to auto", "sometimes", []string{"S256"}, true},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.expected, resolveUsePKCE(tc.mode, tc.advertised))
+		})
+	}
+}
+
+func TestRegisterOidcProviderUsePKCE(t *testing.T) {
+	testCases := []struct {
+		name string
+		pkce string
+		// whether the mock provider advertises code challenge methods in its discovery document
+		advertise bool
+		expected  bool
+	}{
+		{"default (auto) enabled when advertised", "", true, true},
+		{"auto disabled when not advertised", "auto", false, false},
+		{"always enabled when not advertised", "always", false, true},
+		{"never disables despite advertised", "never", true, false},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			resetOidcProviders()
+
+			mock, err := mockoidc.Run()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer mock.Shutdown()
+
+			if !tc.advertise {
+				mock.CodeChallengeMethodsSupported = nil
+			}
+
+			Set(Empty())
+			providerCfg := &oidcProviderConfig{
+				Name:         "authentik",
+				ClientID:     mock.ClientID,
+				ClientSecret: mock.ClientSecret,
+				Endpoint:     mock.Addr() + "/oidc",
+				PKCE:         tc.pkce,
+			}
+			RegisterOidcProvider(providerCfg)
+
+			provider, err := GetOidcProvider("authentik")
+			assert.NoError(t, err)
+			assert.Equal(t, tc.expected, provider.UsePKCE)
+		})
+	}
+}

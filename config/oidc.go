@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/coreos/go-oidc/v3/oidc"
@@ -18,6 +19,7 @@ type OidcProvider struct {
 	UsernameClaim string
 	OAuth2        *oauth2.Config
 	Verifier      *oidc.IDTokenVerifier
+	UsePKCE       bool
 }
 
 type IdTokenPayload struct {
@@ -79,6 +81,18 @@ func GetOidcContext(ctx context.Context) context.Context {
 	})
 }
 
+// resolved against announced "code_challenge_methods_supported" claim for auto-mode, otherwise enforced as per config setting
+func resolveUsePKCE(mode string, advertisedMethods []string) bool {
+	switch strings.ToLower(mode) {
+	case OidcPkceAlways:
+		return true
+	case OidcPkceNever:
+		return false
+	default: // OidcPkceAuto (also treats empty string as auto)
+		return slices.Contains(advertisedMethods, "S256")
+	}
+}
+
 func RegisterOidcProvider(providerCfg *oidcProviderConfig) {
 	cfg := Get()
 
@@ -108,12 +122,22 @@ func RegisterOidcProvider(providerCfg *oidcProviderConfig) {
 		Scopes:       scopes,
 	}
 
+	// claims may be unavailable if the provider was constructed from a config instead of discovery, in which case we treat PKCE support as "not advertised"
+	var discoveryMeta struct {
+		CodeChallengeMethodsSupported []string `json:"code_challenge_methods_supported"`
+	}
+	if err := provider.Claims(&discoveryMeta); err != nil {
+		slog.Debug("failed to read oidc discovery metadata, assuming pkce support is not advertised", "provider", name, "error", err)
+	}
+	usePKCE := resolveUsePKCE(providerCfg.PKCE, discoveryMeta.CodeChallengeMethodsSupported)
+
 	oidcProviders[name] = &OidcProvider{
 		Name:          name,
 		DisplayName:   providerCfg.String(),
 		UsernameClaim: providerCfg.UsernameClaim,
 		OAuth2:        &oauth2Conf,
 		Verifier:      provider.Verifier(&oidc.Config{ClientID: providerCfg.ClientID}),
+		UsePKCE:       usePKCE,
 	}
 }
 

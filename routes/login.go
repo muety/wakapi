@@ -23,6 +23,7 @@ import (
 	routeutils "github.com/muety/wakapi/routes/utils"
 	"github.com/muety/wakapi/services"
 	"github.com/muety/wakapi/utils"
+	"golang.org/x/oauth2"
 )
 
 // TODO(oidc): tests (not only for oidc, but login in general)
@@ -421,7 +422,15 @@ func (h *LoginHandler) GetOidcLogin(w http.ResponseWriter, r *http.Request) {
 		return // redirect done in previous method
 	}
 	state := routeutils.SetNewOidcState(r, w) // encoding state into session is fine, because session cookie is encrypted
-	http.Redirect(w, r, provider.OAuth2.AuthCodeURL(state), http.StatusFound)
+
+	var authCodeOpts []oauth2.AuthCodeOption
+	if provider.UsePKCE {
+		verifier := oauth2.GenerateVerifier()
+		routeutils.SetOidcVerifier(verifier, r, w)
+		authCodeOpts = append(authCodeOpts, oauth2.S256ChallengeOption(verifier))
+	}
+
+	http.Redirect(w, r, provider.OAuth2.AuthCodeURL(state, authCodeOpts...), http.StatusFound)
 }
 
 func (h *LoginHandler) GetOidcCallback(w http.ResponseWriter, r *http.Request) {
@@ -442,10 +451,18 @@ func (h *LoginHandler) GetOidcCallback(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, fmt.Sprintf("%s/login", h.config.Server.BasePath), http.StatusFound)
 		return
 	}
+	verifier := routeutils.GetOidcVerifier(r)
+	if provider.UsePKCE && verifier == "" {
+		conf.Log().Request(r).Warn("pkce enabled for oidc provider, but no code verifier found in session", "provider", provider.Name)
+	}
 	routeutils.ClearOidcState(r, w)
 
 	// exchange auth code for access token and id token
-	authToken, err := provider.OAuth2.Exchange(conf.GetOidcContext(r.Context()), code)
+	var exchangeOpts []oauth2.AuthCodeOption
+	if provider.UsePKCE && verifier != "" {
+		exchangeOpts = append(exchangeOpts, oauth2.VerifierOption(verifier))
+	}
+	authToken, err := provider.OAuth2.Exchange(conf.GetOidcContext(r.Context()), code, exchangeOpts...)
 	if err != nil {
 		errMsg := "failed to exchange authorization code for access token"
 		conf.Log().Request(r).Error(errMsg, "provider", provider.Name)

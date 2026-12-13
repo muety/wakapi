@@ -27,6 +27,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/suite"
+	"golang.org/x/oauth2"
 )
 
 type LoginHandlerTestSuite struct {
@@ -753,6 +754,77 @@ func (suite *LoginHandlerTestSuite) TestGetOidcLoginCallback_NoMatchingProvider(
 	assert.Equal(suite.T(), "oidc provider \"mock2\" not registered", suite.getSessionError(r))
 }
 
+func (suite *LoginHandlerTestSuite) TestGetOidcLogin_PkceChallengeSent() {
+	// mock oidc provider advertises S256 support, hence PKCE is auto-enabled
+	r := httptest.NewRequest(http.MethodGet, "/oidc/{provider}/login", nil)
+	r = WithUrlParam(r, "provider", testProvider)
+	w := httptest.NewRecorder()
+
+	suite.Sut.GetOidcLogin(w, r)
+
+	assert.Equal(suite.T(), http.StatusFound, w.Code)
+	location := w.Header().Get("Location")
+	assert.True(suite.T(), strings.HasPrefix(location, suite.OidcMock.AuthorizationEndpoint()))
+	assert.Contains(suite.T(), location, "code_challenge=")
+	assert.Contains(suite.T(), location, "code_challenge_method=S256")
+	assert.NotEmpty(suite.T(), routeutils.GetOidcVerifier(r))
+}
+
+func (suite *LoginHandlerTestSuite) TestGetOidcLogin_NoPkceChallengeSentIfDisabled() {
+	config.WithOidcProvider(suite.Cfg, "no-pkce-provider", suite.OidcMock.ClientID, suite.OidcMock.ClientSecret, suite.OidcMock.Addr()+"/oidc", "")
+	suite.Cfg.Security.OidcProviders[1].PKCE = config.OidcPkceNever
+	config.RegisterOidcProvider(&suite.Cfg.Security.OidcProviders[1])
+
+	r := httptest.NewRequest(http.MethodGet, "/oidc/{provider}/login", nil)
+	r = WithUrlParam(r, "provider", "no-pkce-provider")
+	w := httptest.NewRecorder()
+
+	suite.Sut.GetOidcLogin(w, r)
+
+	assert.Equal(suite.T(), http.StatusFound, w.Code)
+	assert.NotContains(suite.T(), w.Header().Get("Location"), "code_challenge=")
+	assert.Empty(suite.T(), routeutils.GetOidcVerifier(r))
+}
+
+func (suite *LoginHandlerTestSuite) TestGetOidcLoginCallback_Success_PKCE() {
+	verifier := oauth2.GenerateVerifier()
+	url := suite.authorizeUserWithPkce(suite.OidcUserExisting, testProvider, verifier)
+	r := httptest.NewRequest(http.MethodGet, url, nil)
+	r = WithUrlParam(r, "provider", testProvider)
+	w := httptest.NewRecorder()
+
+	routeutils.SetOidcState(testOauthState, r, w)
+	routeutils.SetOidcVerifier(verifier, r, w)
+	suite.UserService.On("GetUserByOidc", testProvider, suite.OidcUserExisting.Subject).Return(suite.TestUser, nil)
+	suite.UserService.On("Update", mock.Anything).Return(suite.TestUser, nil)
+
+	suite.Sut.GetOidcCallback(w, r)
+
+	suite.UserService.AssertExpectations(suite.T())
+	assert.Equal(suite.T(), http.StatusFound, w.Code)
+	assert.Empty(suite.T(), suite.getSessionError(r))
+	assert.Equal(suite.T(), "/summary", w.Header().Get("Location"))
+	assert.Contains(suite.T(), strings.Join(w.Header().Values("Set-Cookie"), "; "), "oidc_id_token=")
+}
+
+func (suite *LoginHandlerTestSuite) TestGetOidcLoginCallback_PKCE_VerifierMismatch() {
+	verifier := oauth2.GenerateVerifier()
+	url := suite.authorizeUserWithPkce(suite.OidcUserExisting, testProvider, verifier)
+	r := httptest.NewRequest(http.MethodGet, url, nil)
+	r = WithUrlParam(r, "provider", testProvider)
+	w := httptest.NewRecorder()
+
+	routeutils.SetOidcState(testOauthState, r, w)
+	routeutils.SetOidcVerifier("wrong-verifier", r, w)
+
+	suite.Sut.GetOidcCallback(w, r)
+
+	assert.Equal(suite.T(), http.StatusFound, w.Code)
+	assert.Equal(suite.T(), "failed to exchange authorization code for access token", suite.getSessionError(r))
+	assert.Equal(suite.T(), "/login", w.Header().Get("Location"))
+	suite.assertCookieAbsent(w, config.CookieKeyAuth, config.CookieKeyOidcIdToken, config.CookieKeyOidcRefreshToken, config.CookieKeyOidcProvider)
+}
+
 // Private utility methods
 func (suite *LoginHandlerTestSuite) setupOidcProvider(name string) {
 	config.WithOidcProvider(suite.Cfg, name, suite.OidcMock.ClientID, suite.OidcMock.ClientSecret, suite.OidcMock.Addr()+"/oidc", "")
@@ -775,6 +847,30 @@ func (suite *LoginHandlerTestSuite) authorizeUser(user mockoidc.User, provider s
 	q.Set("scope", "openid profile email")
 	q.Set("state", testOauthState)
 	q.Set("redirect_uri", fmt.Sprintf("/oidc/%s/callback", provider))
+	r.URL.RawQuery = q.Encode()
+	w := httptest.NewRecorder()
+
+	suite.OidcMock.QueueUser(user)
+	suite.OidcMock.QueueCode(testOauthCode)
+
+	suite.OidcMock.Authorize(w, r)
+	return w.Header().Get("Location")
+}
+
+func (suite *LoginHandlerTestSuite) authorizeUserWithPkce(user mockoidc.User, provider, verifier string) string {
+	challenge, err := mockoidc.GenerateCodeChallenge("S256", verifier)
+	suite.Require().NoError(err)
+
+	r := httptest.NewRequest(http.MethodGet, suite.OidcMock.AuthorizationEndpoint(), nil)
+	q := r.URL.Query()
+	q.Set("code", testOauthCode)
+	q.Set("client_id", suite.OidcMock.ClientID)
+	q.Set("response_type", "code")
+	q.Set("scope", "openid profile email")
+	q.Set("state", testOauthState)
+	q.Set("redirect_uri", fmt.Sprintf("/oidc/%s/callback", provider))
+	q.Set("code_challenge", challenge)
+	q.Set("code_challenge_method", "S256")
 	r.URL.RawQuery = q.Encode()
 	w := httptest.NewRecorder()
 

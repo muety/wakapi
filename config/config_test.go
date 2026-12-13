@@ -168,6 +168,39 @@ func (suite *ConfigTestSuite) TestOidcProviderConfigValidate() {
 			},
 			err: "provider 'test-provider' is missing endpoint",
 		},
+		{
+			name: "valid with pkce auto",
+			config: oidcProviderConfig{
+				Name:         "test-provider",
+				ClientID:     "client-id",
+				ClientSecret: "client-secret",
+				Endpoint:     "https://provider.com/oidc",
+				PKCE:         "auto",
+			},
+			err: "",
+		},
+		{
+			name: "valid with pkce always and mixed case",
+			config: oidcProviderConfig{
+				Name:         "test-provider",
+				ClientID:     "client-id",
+				ClientSecret: "client-secret",
+				Endpoint:     "https://provider.com/oidc",
+				PKCE:         "ALWAYS",
+			},
+			err: "",
+		},
+		{
+			name: "invalid pkce value",
+			config: oidcProviderConfig{
+				Name:         "test-provider",
+				ClientID:     "client-id",
+				ClientSecret: "client-secret",
+				Endpoint:     "https://provider.com/oidc",
+				PKCE:         "sometimes",
+			},
+			err: "provider 'test-provider' has invalid pkce value 'sometimes', must be one of ['auto', 'always', 'never']",
+		},
 	}
 	for _, tc := range testCases {
 		suite.T().Run(tc.name, func(t *testing.T) {

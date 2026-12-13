@@ -36,7 +36,23 @@ func GetOidcState(r *http.Request) string {
 func ClearOidcState(r *http.Request, w http.ResponseWriter) {
 	session, _ := conf.GetSessionStore().Get(r, conf.CookieKeySession)
 	delete(session.Values, conf.SessionValueOidcState)
+	delete(session.Values, conf.SessionValueOidcVerifier)
 	session.Save(r, w)
+}
+
+func SetOidcVerifier(verifier string, r *http.Request, w http.ResponseWriter) {
+	session, _ := conf.GetSessionStore().Get(r, conf.CookieKeySession)
+	session.Values[conf.SessionValueOidcVerifier] = verifier
+	session.Save(r, w)
+}
+
+func GetOidcVerifier(r *http.Request) string {
+	session, _ := conf.GetSessionStore().Get(r, conf.CookieKeySession)
+	verifier, ok := session.Values[conf.SessionValueOidcVerifier]
+	if !ok {
+		return ""
+	}
+	return verifier.(string)
 }
 
 func DecodeOidcIdToken(token string, provider *conf.OidcProvider, ctx context.Context) (*conf.IdTokenPayload, error) {

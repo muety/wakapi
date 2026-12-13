@@ -53,6 +53,7 @@ const (
 	CookieKeyOidcRefreshToken     = "oidc_refresh_token"
 	CookieKeyOidcProvider         = "oidc_provider"
 	SessionValueOidcState         = "oidc_state"
+	SessionValueOidcVerifier      = "oidc_verifier"
 	SessionValueWebAuthn          = "webauthn_session"
 	SessionValueWebAuthnExpiresAt = "webauthn_session_expires_at"
 
@@ -224,6 +225,12 @@ type SMTPMailConfig struct {
 	SkipVerify bool   `env:"WAKAPI_MAIL_SMTP_SKIP_VERIFY"`
 }
 
+const (
+	OidcPkceAuto   = "auto"   // use PKCE only if provider advertises support for the S256 code challenge method in its discovery document
+	OidcPkceAlways = "always" // always enforce PKCE
+	OidcPkceNever  = "never"  // never use PKCE (see https://kanidm.github.io/kanidm/stable/frequently_asked_questions.html?highlight=pkce#why-is-disabling-pkce-considered-insecure for discussion)
+)
+
 type oidcProviderConfig struct {
 	// for environment variables format, see renameEnvVars() down below
 	Name          string   `yaml:"name"`
@@ -233,6 +240,7 @@ type oidcProviderConfig struct {
 	Endpoint      string   `yaml:"endpoint"`       // base url from which auto-discovery (.well-known/openid-configuration) can be found
 	UsernameClaim string   `yaml:"username_claim"` // optional: claim to use as username (default: preferred_username -> nickname -> sub)
 	Scopes        []string `yaml:"scopes"`         // optional: additional scopes beyond openid, profile, email
+	PKCE          string   `yaml:"pkce"`           // optional: whether to use PKCE (RFC 7636), one of ['auto', 'always', 'never'] (default: auto)
 }
 
 type Config struct {
@@ -273,6 +281,12 @@ func (c *oidcProviderConfig) Validate() error {
 	}
 	if !endpointPattern.MatchString(c.Endpoint) {
 		return fmt.Errorf("provider '%s' is missing endpoint", c.Name)
+	}
+	if c.PKCE != "" {
+		c.PKCE = strings.ToLower(c.PKCE)
+		if c.PKCE != OidcPkceAuto && c.PKCE != OidcPkceAlways && c.PKCE != OidcPkceNever {
+			return fmt.Errorf("provider '%s' has invalid pkce value '%s', must be one of ['%s', '%s', '%s']", c.Name, c.PKCE, OidcPkceAuto, OidcPkceAlways, OidcPkceNever)
+		}
 	}
 	return nil
 }
