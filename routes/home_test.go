@@ -21,6 +21,7 @@ import (
 var (
 	user1 = models.User{
 		ID:               "user1",
+		Password:         "password-hash",
 		ShareDataMaxDays: 30,
 		ShareLanguages:   true,
 		ApiKey:           "fakekey",
@@ -96,7 +97,7 @@ func TestHomeHandler_Get_LoggedIn(t *testing.T) {
 
 	t.Run("when requesting frontpage", func(t *testing.T) {
 		t.Run("should redirect in case of cookie auth", func(t *testing.T) {
-			authCookie, err := routeutils.CreateAuthCookie(user1.ID)
+			authCookie, err := routeutils.CreateAuthCookie(user1.ID, user1.Password)
 			assert.NoError(t, err)
 
 			rec := httptest.NewRecorder()

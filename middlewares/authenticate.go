@@ -1,6 +1,7 @@
 package middlewares
 
 import (
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"net"
@@ -251,11 +252,14 @@ func (m *AuthenticateMiddleware) tryGetUserByCookie(w http.ResponseWriter, r *ht
 		return nil, err
 	}
 
-	// no need to check password here, as securecookie decoding will fail anyway,
-	// if cookie is not properly signed
+	// empty password shouldn't happen (oidc users get no wakapi_auth cookie at all), but nonetheless guard against that here to prevent
+	// "stale login cookie account takeover" (see https://github.com/muety/wakapi/issues/1020)
+	if user.Password == "" || subtle.ConstantTimeCompare([]byte(cookieData.PasswordHash), []byte(routeutils.HashPasswordBinding(user.Password))) != 1 {
+		return nil, errors.New("invalid password hash") // users with identical password still won't have same hash thanks to argon2id
+	}
 
 	if routeutils.ShouldRefreshCookie(cookieData.Expiry) {
-		if cookie, err := routeutils.CreateAuthCookie(user.ID); err == nil {
+		if cookie, err := routeutils.CreateAuthCookie(user.ID, user.Password); err == nil {
 			http.SetCookie(w, cookie)
 		}
 		_ = routeutils.RefreshSession(r, w)

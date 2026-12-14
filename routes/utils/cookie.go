@@ -1,7 +1,9 @@
 package utils
 
 import (
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -12,8 +14,13 @@ import (
 const DefaultSessionTimeout = 2 * time.Hour
 
 type CookieKeyData struct {
-	Username string `json:"username,omitempty"`
-	Expiry   int64  `json:"expiry,omitempty"`
+	Username     string `json:"username,omitempty"`
+	PasswordHash string `json:"password,omitempty"` // slightly dirty quick fix for https://github.com/muety/wakapi/issues/1020
+	Expiry       int64  `json:"expiry,omitempty"`
+}
+
+func HashPasswordBinding(passwordHash string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(passwordHash)))
 }
 
 func GetAuthCookieDuration() time.Duration {
@@ -24,12 +31,13 @@ func GetAuthCookieDuration() time.Duration {
 	return DefaultSessionTimeout
 }
 
-func CreateAuthCookieWithExpiry(username string, expiry time.Time) (*http.Cookie, error) {
+func CreateAuthCookieWithExpiry(username, passwordHash string, expiry time.Time) (*http.Cookie, error) {
 	config := conf.Get()
 
 	cookieData := CookieKeyData{
-		Username: username,
-		Expiry:   expiry.Unix(),
+		Username:     username,
+		PasswordHash: HashPasswordBinding(passwordHash),
+		Expiry:       expiry.Unix(),
 	}
 	encoded, err := conf.GetAuthCookie().Encode(models.AuthCookieKey, cookieData)
 	if err != nil {
@@ -39,8 +47,8 @@ func CreateAuthCookieWithExpiry(username string, expiry time.Time) (*http.Cookie
 	return config.CreateCookie(models.AuthCookieKey, encoded), nil
 }
 
-func CreateAuthCookie(username string) (*http.Cookie, error) {
-	return CreateAuthCookieWithExpiry(username, time.Now().Add(GetAuthCookieDuration()))
+func CreateAuthCookie(username, passwordHash string) (*http.Cookie, error) {
+	return CreateAuthCookieWithExpiry(username, passwordHash, time.Now().Add(GetAuthCookieDuration()))
 }
 
 func ExtractCookieAuthData(r *http.Request) (*CookieKeyData, error) {

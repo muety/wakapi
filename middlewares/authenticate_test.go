@@ -102,9 +102,9 @@ func TestAuthenticateMiddleware_ServeHTTP_CookieAcceptedForWebModality(t *testin
 	config.Set(cfg)
 	config.InitializeCookies()
 
-	testUser := &models.User{ID: "user01"}
+	testUser := &models.User{ID: "user01", Password: "password-hash"}
 
-	authCookie, err := routeutils.CreateAuthCookie(testUser.ID)
+	authCookie, err := routeutils.CreateAuthCookie(testUser.ID, testUser.Password)
 	assert.NoError(t, err)
 
 	r := httptest.NewRequest(http.MethodGet, "/summary", nil)
@@ -619,9 +619,9 @@ func TestAuthenticateMiddleware_tryGetUserByCookie_ValidYoungSession(t *testing.
 	config.Set(cfg)
 	config.InitializeCookies()
 
-	testUser := &models.User{ID: "testuser01"}
+	testUser := &models.User{ID: "testuser01", Password: "password-hash"}
 	// 50 minutes remaining (> 30 minute half threshold) -> should not refresh
-	authCookie, err := routeutils.CreateAuthCookieWithExpiry(testUser.ID, time.Now().Add(50*time.Minute))
+	authCookie, err := routeutils.CreateAuthCookieWithExpiry(testUser.ID, "password-hash", time.Now().Add(50*time.Minute))
 	assert.NoError(t, err)
 
 	r := httptest.NewRequest(http.MethodGet, "/summary", nil)
@@ -646,9 +646,9 @@ func TestAuthenticateMiddleware_tryGetUserByCookie_ValidSessionPastThresholdRefr
 	config.Set(cfg)
 	config.InitializeCookies()
 
-	testUser := &models.User{ID: "testuser01"}
+	testUser := &models.User{ID: "testuser01", Password: "password-hash"}
 	// 20 minutes remaining (<= 30 minute half threshold) -> should refresh
-	authCookie, err := routeutils.CreateAuthCookieWithExpiry(testUser.ID, time.Now().Add(20*time.Minute))
+	authCookie, err := routeutils.CreateAuthCookieWithExpiry(testUser.ID, "password-hash", time.Now().Add(20*time.Minute))
 	assert.NoError(t, err)
 
 	r := httptest.NewRequest(http.MethodGet, "/summary", nil)
@@ -689,8 +689,8 @@ func TestAuthenticateMiddleware_tryGetUserByCookie_WithSessionCookieRefreshesBot
 	config.Set(cfg)
 	config.InitializeCookies()
 
-	testUser := &models.User{ID: "testuser01"}
-	authCookie, err := routeutils.CreateAuthCookieWithExpiry(testUser.ID, time.Now().Add(15*time.Minute))
+	testUser := &models.User{ID: "testuser01", Password: "password-hash"}
+	authCookie, err := routeutils.CreateAuthCookieWithExpiry(testUser.ID, "password-hash", time.Now().Add(15*time.Minute))
 	assert.NoError(t, err)
 
 	r := httptest.NewRequest(http.MethodGet, "/summary", nil)
@@ -740,8 +740,8 @@ func TestAuthenticateMiddleware_tryGetUserByCookie_Expired(t *testing.T) {
 	config.Set(cfg)
 	config.InitializeCookies()
 
-	testUser := &models.User{ID: "testuser01"}
-	authCookie, err := routeutils.CreateAuthCookieWithExpiry(testUser.ID, time.Now().Add(-10*time.Minute))
+	testUser := &models.User{ID: "testuser01", Password: "password-hash"}
+	authCookie, err := routeutils.CreateAuthCookieWithExpiry(testUser.ID, "password-hash", time.Now().Add(-10*time.Minute))
 	assert.NoError(t, err)
 
 	r := httptest.NewRequest(http.MethodGet, "/summary", nil)
@@ -802,7 +802,7 @@ func TestAuthenticateMiddleware_tryGetUserByCookie_UserNotFound(t *testing.T) {
 	config.Set(cfg)
 	config.InitializeCookies()
 
-	authCookie, err := routeutils.CreateAuthCookieWithExpiry("deleted_user", time.Now().Add(10*time.Minute))
+	authCookie, err := routeutils.CreateAuthCookieWithExpiry("deleted_user", "password-hash", time.Now().Add(10*time.Minute))
 	assert.NoError(t, err)
 
 	r := httptest.NewRequest(http.MethodGet, "/summary", nil)
@@ -828,8 +828,8 @@ func TestAuthenticateMiddleware_ServeHTTP_CookieAutoRefreshEndToEnd(t *testing.T
 	config.Set(cfg)
 	config.InitializeCookies()
 
-	testUser := &models.User{ID: "active_user"}
-	authCookie, err := routeutils.CreateAuthCookieWithExpiry(testUser.ID, time.Now().Add(10*time.Minute))
+	testUser := &models.User{ID: "active_user", Password: "password-hash"}
+	authCookie, err := routeutils.CreateAuthCookieWithExpiry(testUser.ID, "password-hash", time.Now().Add(10*time.Minute))
 	assert.NoError(t, err)
 
 	r := httptest.NewRequest(http.MethodGet, "/summary", nil)
@@ -869,7 +869,7 @@ func TestAuthenticateMiddleware_ServeHTTP_CookieExpiredRedirectsAndClears(t *tes
 	config.Set(cfg)
 	config.InitializeCookies()
 
-	authCookie, err := routeutils.CreateAuthCookieWithExpiry("expired_user", time.Now().Add(-5*time.Minute))
+	authCookie, err := routeutils.CreateAuthCookieWithExpiry("expired_user", "password-hash", time.Now().Add(-5*time.Minute))
 	assert.NoError(t, err)
 
 	r := httptest.NewRequest(http.MethodGet, "/summary", nil)

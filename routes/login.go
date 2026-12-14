@@ -676,7 +676,7 @@ func (h *LoginHandler) getOidcProvider(w http.ResponseWriter, r *http.Request) *
 
 func (h *LoginHandler) finishUserLogin(user *models.User, r *http.Request, w http.ResponseWriter, setAuthCookie bool) {
 	if setAuthCookie {
-		cookie, err := routeutils.CreateAuthCookie(user.ID)
+		cookie, err := routeutils.CreateAuthCookie(user.ID, user.Password)
 		if err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
 			conf.Log().Request(r).Error("failed to encode secure cookie", "error", err)

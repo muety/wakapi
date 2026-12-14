@@ -36,7 +36,7 @@ func TestGetAuthCookieDuration(t *testing.T) {
 func TestCreateAuthCookie(t *testing.T) {
 	setupCookieTestConfig(t, 1800)
 
-	cookie, err := CreateAuthCookie("testuser")
+	cookie, err := CreateAuthCookie("testuser", "password-hash")
 	assert.NoError(t, err)
 	assert.NotNil(t, cookie)
 	assert.Equal(t, config.CookieKeyAuth, cookie.Name)
@@ -48,7 +48,7 @@ func TestCreateAuthCookie(t *testing.T) {
 func TestExtractCookieAuthData_Valid(t *testing.T) {
 	setupCookieTestConfig(t, 3600)
 
-	cookie, err := CreateAuthCookie("john_doe")
+	cookie, err := CreateAuthCookie("john_doe", "password-hash")
 	assert.NoError(t, err)
 
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
@@ -94,7 +94,7 @@ func TestExtractCookieAuthData_InvalidValue(t *testing.T) {
 func TestExtractCookieAuthData_Expired(t *testing.T) {
 	setupCookieTestConfig(t, 3600)
 
-	cookie, err := CreateAuthCookieWithExpiry("john_doe", time.Now().Add(-10*time.Minute))
+	cookie, err := CreateAuthCookieWithExpiry("john_doe", "password-hash", time.Now().Add(-10*time.Minute))
 	assert.NoError(t, err)
 
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
