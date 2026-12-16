@@ -147,8 +147,10 @@ func (s *ActivityService) getChartPastYear(user *models.User, darkTheme, hideAtt
 
 	if !hideAttribution {
 		canvas.Group()
-		canvas.Title("Wakapi.dev")
-		canvas.Image(w-60, h-24, 60, 24, "https://wakapi.dev/assets/images/logo-gh.svg")
+		canvas.Title(helpers.PublicHostname("Wakapi"))
+		if publicUrl := s.config.Server.GetPublicUrl(); publicUrl != "" {
+			canvas.Image(w-60, h-24, 60, 24, fmt.Sprintf("%s/assets/images/logo-gh.svg", publicUrl))
+		}
 		canvas.Gend()
 	}
 
