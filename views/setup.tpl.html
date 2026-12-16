@@ -48,11 +48,10 @@
                     <p>Open the file with your favorite editor and adapt the API URL and -key like this:</p>
                     <div class="bg-card text-left rounded-md py-4 px-8 text-xs font-mono shadow-md">
                         [settings]<br>
-                        {{ if .User }}
                         api_url = <span class="with-url-inner">%s/api</span><br>
+                        {{ if .User }}
                         api_key = <span id="api-key-instruction">{{ .ApiKey }}</span><br>
                         {{ else }}
-                        api_url = <span>https://wakapi.dev/api</span><br>
                         api_key = <span>&lt;put your api key here&gt;</span><br>
                         {{ end }}
                     </div>
