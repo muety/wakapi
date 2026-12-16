@@ -18,7 +18,8 @@ type WakatimeFailureNotificationNotificationTplData struct {
 }
 
 type ReportTplData struct {
-	Report *models.Report
+	PublicUrl string
+	Report    *models.Report
 }
 
 type SubscriptionNotificationTplData struct {
