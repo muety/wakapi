@@ -23,6 +23,8 @@ const (
 	maxHourlyBreakdownItems = 200 // the hourly breakdown chart is hidden above this many (merged) segments
 )
 
+const wakatimeApiKeyDeprecationWarning = "You're connected to WakaTime via API key authentication. This mechanism is deprecated. Please go to Settings → Integrations to switch to OAuth 2 to ensure relaying and imports remain functioning."
+
 type SummaryHandler struct {
 	config         *conf.Config
 	userSrvc       services.IUserService
@@ -161,18 +163,27 @@ func (h *SummaryHandler) GetIndex(w http.ResponseWriter, r *http.Request) {
 		HourlyBreakdown:     hourlyBreakdown,
 		HourlyBreakdownFrom: hourlyBreakdownFrom,
 	}
+	h.addWakatimeDeprecationWarning(&vm)
 
 	templates[conf.SummaryTemplate].Execute(w, vm)
 }
 
 func (h *SummaryHandler) buildViewModel(r *http.Request, w http.ResponseWriter) *view.SummaryViewModel {
 	user := middlewares.GetPrincipal(r)
-	return su.WithSessionMessages(&view.SummaryViewModel{
+	vm := su.WithSessionMessages(&view.SummaryViewModel{
 		SharedLoggedInViewModel: view.SharedLoggedInViewModel{
 			User:            user,
 			SharedViewModel: view.NewSharedViewModel(h.config, nil),
 		},
 	}, r, w)
+	return h.addWakatimeDeprecationWarning(vm)
+}
+
+func (h *SummaryHandler) addWakatimeDeprecationWarning(vm *view.SummaryViewModel) *view.SummaryViewModel {
+	if user := vm.SharedLoggedInViewModel.User; user != nil && user.WakatimeApiKey != "" && su.IsOfficialWakatimeUrl(user.WakaTimeURL(conf.WakatimeApiUrl)) {
+		vm.SetWarning(wakatimeApiKeyDeprecationWarning)
+	}
+	return vm
 }
 
 func (h *SummaryHandler) fetchSplitSummaries(params *models.SummaryParams) ([]*models.Summary, error) {

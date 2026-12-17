@@ -4,9 +4,23 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"strings"
 
 	conf "github.com/muety/wakapi/config"
 )
+
+func IsOfficialWakatimeUrl(baseUrl string) bool {
+	baseUrlParsed, err := url.Parse(baseUrl)
+	if err != nil {
+		return false
+	}
+
+	switch strings.ToLower(baseUrlParsed.Hostname()) {
+	case "wakatime.com", "api.wakatime.com":
+		return true
+	}
+	return false
+}
 
 func ValidateWakatimeUrl(baseUrl string) error {
 	cfg := conf.Get()

@@ -13,6 +13,7 @@ type BasicViewModel interface {
 type Messages struct {
 	Success string
 	Error   string
+	Warning string
 }
 
 type SharedViewModel struct {
@@ -43,6 +44,10 @@ func (m *Messages) SetError(message string) {
 
 func (m *Messages) SetSuccess(message string) {
 	m.Success = message
+}
+
+func (m *Messages) SetWarning(message string) {
+	m.Warning = message
 }
 
 func (m SharedLoggedInViewModel) ApiKey() string {

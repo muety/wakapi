@@ -161,7 +161,7 @@ func (suite *SettingsHandlerTestSuite) TestSettingsHandler_ActionSetWakatimeApiK
 	defer srv.Close()
 
 	user := &models.User{ID: "test_user"}
-	result := suite.Sut.actionSetWakatimeApiKey(httptest.NewRecorder(), newWakatimeSettingsRequest(user, srv.URL))
+	result := suite.Sut.actionSetWakatimeApiKey(httptest.NewRecorder(), newWakatimeSettingsRequest(user, "some_key", srv.URL))
 
 	suite.Equal(http.StatusBadRequest, result.code)
 	suite.Zero(redirectTargetHits.Load()) // the 3xx must be returned as-is, rather than being followed
@@ -186,16 +186,16 @@ func (suite *SettingsHandlerTestSuite) TestSettingsHandler_ActionSetWakatimeApiK
 	user := &models.User{ID: "test_user"}
 	suite.UserService.On("SetWakatimeApiCredentials", user, "some_key", srv.URL).Return(user, nil).Once()
 
-	result := suite.Sut.actionSetWakatimeApiKey(httptest.NewRecorder(), newWakatimeSettingsRequest(user, srv.URL))
+	result := suite.Sut.actionSetWakatimeApiKey(httptest.NewRecorder(), newWakatimeSettingsRequest(user, "some_key", srv.URL))
 
 	suite.Equal(http.StatusOK, result.code)
 	suite.Empty(result.error)
 	suite.UserService.AssertNumberOfCalls(suite.T(), "SetWakatimeApiCredentials", 1)
 }
 
-func newWakatimeSettingsRequest(user *models.User, apiUrl string) *http.Request {
+func newWakatimeSettingsRequest(user *models.User, apiKey string, apiUrl string) *http.Request {
 	form := url.Values{
-		"api_key": {"some_key"},
+		"api_key": {apiKey},
 		"api_url": {apiUrl},
 	}
 	req := httptest.NewRequest(http.MethodPost, "/settings", strings.NewReader(form.Encode()))
@@ -368,6 +368,54 @@ func (suite *SettingsHandlerTestSuite) TestSettingsHandler_OauthCallback_Success
 	suite.Equal(testWakatimeOauthClientId, form.Get("client_id"))
 	suite.Equal(testWakatimeOauthClientSecret, form.Get("client_secret"))
 	suite.Equal("http://localhost:3000/settings/oauth/wakatime/callback", form.Get("redirect_uri"))
+}
+
+func (suite *SettingsHandlerTestSuite) TestSettingsHandler_ActionSetWakatimeApiKey_ConflictWithOauth() {
+	user := &models.User{ID: "test_user", WakatimeAccessToken: testWakatimeOauthAccessToken}
+
+	result := suite.Sut.actionSetWakatimeApiKey(httptest.NewRecorder(), newWakatimeSettingsRequest(user, "some_key", "https://wakatime.com/api/v1"))
+
+	suite.Equal(http.StatusConflict, result.code)
+	suite.Contains(result.error, "OAuth")
+	suite.UserService.AssertNotCalled(suite.T(), "SetWakatimeApiCredentials", mock.Anything, mock.Anything, mock.Anything)
+}
+
+func (suite *SettingsHandlerTestSuite) TestSettingsHandler_ActionSetWakatimeApiKey_DisconnectAllowedDespiteOauth() {
+	user := &models.User{ID: "test_user", WakatimeAccessToken: testWakatimeOauthAccessToken}
+	suite.UserService.On("SetWakatimeApiCredentials", user, "", "").Return(user, nil).Once()
+
+	result := suite.Sut.actionSetWakatimeApiKey(httptest.NewRecorder(), newWakatimeSettingsRequest(user, "", "https://wakatime.com/api/v1"))
+
+	suite.Equal(http.StatusOK, result.code)
+	suite.UserService.AssertNumberOfCalls(suite.T(), "SetWakatimeApiCredentials", 1)
+}
+
+func (suite *SettingsHandlerTestSuite) TestSettingsHandler_ActionConnectWakatime_ConflictWithApiKey() {
+	suite.setupWakatimeOauth()
+	user := &models.User{ID: "test_user", WakatimeApiKey: "some_key"}
+	r := newWakatimeOauthRequest(user, http.MethodPost, "/settings")
+	w := httptest.NewRecorder()
+
+	result := suite.Sut.actionConnectWakatime(w, r)
+
+	suite.Equal(http.StatusConflict, result.code)
+	suite.Contains(result.error, "API key")
+	suite.UserService.AssertNotCalled(suite.T(), "SetWakatimeOAuthCredentials", mock.Anything, mock.Anything, mock.Anything)
+}
+
+func (suite *SettingsHandlerTestSuite) TestSettingsHandler_OauthCallback_ConflictWithApiKey() {
+	suite.setupWakatimeOauth()
+	user := &models.User{ID: "test_user", WakatimeApiKey: "some_key"}
+	r := newWakatimeOauthRequest(user, http.MethodGet, "/settings/oauth/wakatime/callback?code="+testWakatimeOauthCode+"&state="+testWakatimeOauthState)
+	w := httptest.NewRecorder()
+	routeutils.SetWakatimeOauthState(testWakatimeOauthState, r, w)
+
+	suite.Sut.GetWakatimeOauthCallback(w, r)
+
+	suite.Equal(http.StatusFound, w.Code)
+	suite.Equal("/settings", w.Header().Get("Location"))
+	suite.Equal("cannot connect to WakaTime via OAuth while being connected to another instance via API key - please disconnect first", suite.getSessionError(r))
+	suite.UserService.AssertNotCalled(suite.T(), "SetWakatimeOAuthCredentials", mock.Anything, mock.Anything, mock.Anything)
 }
 
 // sets the app config's WakaTime OAuth client credentials and (re)initializes the cookie-based session store

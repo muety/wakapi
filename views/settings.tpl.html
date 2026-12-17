@@ -776,12 +776,16 @@
                         <div class="mt-2 text-foreground">
                             {{ if .User.WakatimeAccessToken }}
                             <span class="font-semibold">Status:</span> <span class="text-green-500 ml-2">&#10003; Connected</span>
+                            {{ else if .User.WakatimeApiKey }}
+                            <span class="text-sm text-muted">Currently connected via API key - disconnect it first to connect via OAuth.</span>
                             {{ end }}
                         </div>
                         <div class="flex justify-end mt-4 items-baseline">
+                            {{ if not .User.WakatimeApiKey }}
                             <button type="submit" class="btn-primary">
                                 {{ if .User.WakatimeAccessToken }}Reconnect{{ else }}Connect with WakaTime{{ end }}
                             </button>
+                            {{ end }}
                         </div>
                         {{ end }}
                     </div>
@@ -789,7 +793,7 @@
             </form>
 
             <details class="w-full lg:w-3/4">
-                <summary class="cursor-pointer font-semibold text-secondary text-sm">Advanced: connect via WakaTime API key (deprecated)</summary>
+                <summary class="cursor-pointer font-semibold text-secondary mb-2">Advanced: connect via WakaTime API key (deprecated)</summary>
                 <form action="" method="post" class="mt-4">
                     <input type="hidden" name="action" value="toggle_wakatime">
 
@@ -824,7 +828,11 @@
 
                     <div class="flex justify-end mt-4">
                         {{ if not .User.WakatimeApiKey }}
+                        {{ if .User.WakatimeAccessToken }}
+                        <span class="text-sm text-muted">Currently connected via OAuth 2 - disconnect it first to connect via API key.</span>
+                        {{ else }}
                         <button type="submit" class="btn-primary">Connect</button>
+                        {{ end }}
                         {{ else }}
                         <button id="btn-import-wakatime" type="button" class="py-2 px-4 font-semibold rounded bg-card hover:bg-focused text-primary text-sm mr-1" @click.stop="confirmWakatimeImport">Import Data</button>
                         <button type="submit" class="btn-danger ml-1">Disconnect</button>

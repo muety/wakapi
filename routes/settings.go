@@ -220,6 +220,8 @@ func (h *SettingsHandler) GetWakatimeOauthCallback(w http.ResponseWriter, r *htt
 		return
 	}
 
+	user := middlewares.GetPrincipal(r)
+
 	// check whether authorization failed on wakatime's end (e.g. user denied access)
 	if errParam := r.URL.Query().Get("error"); errParam != "" {
 		conf.Log().Request(r).Warn("wakatime oauth callback returned error", "error", errParam)
@@ -240,6 +242,13 @@ func (h *SettingsHandler) GetWakatimeOauthCallback(w http.ResponseWriter, r *htt
 	}
 	routeutils.ClearWakatimeOauthState(r, w)
 
+	// only either the oauth-based (official WakaTime) or API key-based (custom instance) connection may be active
+	if user.WakatimeApiKey != "" {
+		routeutils.SetError(r, w, "cannot connect to WakaTime via OAuth while being connected to another instance via API key - please disconnect first")
+		http.Redirect(w, r, h.config.Server.BasePath+"/settings", http.StatusFound)
+		return
+	}
+
 	code := r.URL.Query().Get("code")
 	if code == "" {
 		routeutils.SetError(r, w, "no authorization code provided by WakaTime")
@@ -257,7 +266,6 @@ func (h *SettingsHandler) GetWakatimeOauthCallback(w http.ResponseWriter, r *htt
 		return
 	}
 
-	user := middlewares.GetPrincipal(r)
 	if _, err := h.userSrvc.SetWakatimeOAuthCredentials(user, token.AccessToken, token.RefreshToken); err != nil {
 		conf.Log().Request(r).Error("failed to save wakatime oauth credentials", "userID", user.ID, "error", err)
 		routeutils.SetError(r, w, conf.ErrInternalServerError)
@@ -760,6 +768,11 @@ func (h *SettingsHandler) actionSetWakatimeApiKey(w http.ResponseWriter, r *http
 		apiUrl = ""
 	}
 
+	// only either the oauth-based (official WakaTime) or API key-based (custom instance) connection may be active
+	if apiKey != "" && user.WakatimeAccessToken != "" {
+		return actionResult{http.StatusConflict, "", "cannot connect via API key while being connected to WakaTime via OAuth - please disconnect first", nil}
+	}
+
 	// Healthcheck, if a new API key is set, i.e. the feature is activated
 	if (user.WakatimeApiKey == "" && apiKey != "") && (!h.validateWakatimeUrl(apiUrl) || !h.validateWakatimeKey(apiKey, apiUrl)) {
 		return actionResult{http.StatusBadRequest, "", "failed to connect to WakaTime, API key or endpoint URL invalid?", nil}
@@ -780,6 +793,11 @@ func (h *SettingsHandler) actionConnectWakatime(w http.ResponseWriter, r *http.R
 	oauthConfig := h.getWakatimeOauthConfig()
 	if oauthConfig == nil {
 		return actionResult{http.StatusForbidden, "", "WakaTime OAuth is not configured on this server", nil}
+	}
+
+	// only either the oauth-based (official WakaTime) or API key-based (custom instance) connection may be active
+	if user := middlewares.GetPrincipal(r); user.WakatimeApiKey != "" {
+		return actionResult{http.StatusConflict, "", "cannot connect to WakaTime via OAuth while being connected to another instance via API key - please disconnect first", nil}
 	}
 
 	state := routeutils.SetNewWakatimeOauthState(r, w)

@@ -10,4 +10,10 @@
             {{ .Messages.Success | capitalize }}
         </div>
     </div>
+{{ else if .Warning }}
+    <div class="flex justify-center w-full">
+        <div class="newsbox newsbox-warning mt-16 shadow grow max-w-lg font-semibold text-sm">
+            Warning: {{ .Messages.Warning | capitalize }}
+        </div>
+    </div>
 {{ end }}
