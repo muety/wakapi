@@ -75,3 +75,19 @@ func TestMapHeartbeat_HashUnaffectedByAiFields(t *testing.T) {
 
 	assert.Equal(t, hb1.Hash, hb2.Hash)
 }
+
+func TestFetchUserAgents_EmptyCollectionTerminates(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		_, _ = w.Write([]byte(`{"data": [], "total_pages": 0}`))
+	}))
+	defer srv.Close()
+
+	userAgents, err := fetchUserAgents(srv.URL, "Basic dGVzdC1rZXk=")
+
+	assert.NoError(t, err)
+	assert.Len(t, userAgents, 0)
+	// a single request must suffice for an empty collection (total_pages == 0), the old loop would never terminate
+	assert.Equal(t, int32(1), requests.Load())
+}

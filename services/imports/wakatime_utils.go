@@ -22,10 +22,10 @@ func fetchMachineNames(baseUrl, authHeader string) (map[string]*wakatime.Machine
 	for page := 1; ; page++ {
 		url := fmt.Sprintf("%s%s?page=%d", baseUrl, config.WakatimeApiMachineNamesUrl, page)
 		req, err := http.NewRequest(http.MethodGet, url, nil)
-		req.Header.Set("Authorization", authHeader)
 		if err != nil {
 			return nil, err
 		}
+		req.Header.Set("Authorization", authHeader)
 
 		res, err := httpClient.Do(req)
 		if err != nil {
@@ -42,7 +42,7 @@ func fetchMachineNames(baseUrl, authHeader string) (map[string]*wakatime.Machine
 			machines[ma.Id] = ma
 		}
 
-		if page == machineData.TotalPages {
+		if page >= machineData.TotalPages {
 			break
 		}
 	}
@@ -60,10 +60,10 @@ func fetchUserAgents(baseUrl, authHeader string) (map[string]*wakatime.UserAgent
 	for page := 1; ; page++ {
 		url := fmt.Sprintf("%s%s?page=%d", baseUrl, config.WakatimeApiUserAgentsUrl, page)
 		req, err := http.NewRequest(http.MethodGet, url, nil)
-		req.Header.Set("Authorization", authHeader)
 		if err != nil {
 			return nil, err
 		}
+		req.Header.Set("Authorization", authHeader)
 
 		res, err := httpClient.Do(req)
 		if err != nil {
@@ -80,7 +80,7 @@ func fetchUserAgents(baseUrl, authHeader string) (map[string]*wakatime.UserAgent
 			userAgents[ua.Id] = ua
 		}
 
-		if page == userAgentsData.TotalPages {
+		if page >= userAgentsData.TotalPages {
 			break
 		}
 	}
