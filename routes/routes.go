@@ -35,7 +35,7 @@ func DefaultTemplateFuncs() template.FuncMap {
 		"join":           strings.Join,
 		"add":            add,
 		"mulf64":         mulF64,
-		"capitalize":     strutil.Capitalize,
+		"capitalize":     strutil.UpperFirst,
 		"lower":          strings.ToLower,
 		"toRunes":        utils.ToRunes,
 		"localTZOffset":  utils.LocalTZOffset,
