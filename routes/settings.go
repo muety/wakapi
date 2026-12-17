@@ -19,6 +19,7 @@ import (
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
 	"github.com/gorilla/schema"
+	"golang.org/x/oauth2"
 
 	conf "github.com/muety/wakapi/config"
 	"github.com/muety/wakapi/helpers"
@@ -113,6 +114,7 @@ func (h *SettingsHandler) RegisterRoutes(router chi.Router) {
 	)
 	r.Get("/", h.GetIndex)
 	r.Get("/webauthn/options", h.GetWebAuthnOptions)
+	r.Get("/oauth/wakatime/callback", h.GetWakatimeOauthCallback)
 	r.Post("/", h.PostIndex)
 
 	router.Mount("/settings", r)
@@ -173,62 +175,6 @@ func (h *SettingsHandler) PostIndex(w http.ResponseWriter, r *http.Request) {
 	templates[conf.SettingsTemplate].Execute(w, h.buildViewModel(r, w, result.values))
 }
 
-func (h *SettingsHandler) dispatchAction(action string) action {
-	switch action {
-	case "change_password":
-		return h.actionChangePassword
-	case "change_userid":
-		return h.actionChangeUserId
-	case "update_user":
-		return h.actionUpdateUser
-	case "reset_apikey":
-		return h.actionResetApiKey
-	case "delete_alias":
-		return h.actionDeleteAlias
-	case "add_alias":
-		return h.actionAddAlias
-	case "add_label":
-		return h.actionAddLabel
-	case "delete_label":
-		return h.actionDeleteLabel
-	case "delete_mapping":
-		return h.actionDeleteLanguageMapping
-	case "add_mapping":
-		return h.actionAddLanguageMapping
-	case "update_sharing":
-		return h.actionUpdateSharing
-	case "update_leaderboard":
-		return h.actionUpdateLeaderboard
-	case "toggle_wakatime":
-		return h.actionSetWakatimeApiKey
-	case "import_wakatime":
-		return h.actionImportWakatime
-	case "regenerate_summaries":
-		return h.actionRegenerateSummaries
-	case "clear_data":
-		return h.actionClearData
-	case "delete_account":
-		return h.actionDeleteUser
-	case "generate_invite":
-		return h.actionGenerateInvite
-	case "update_unknown_projects":
-		return h.actionUpdateExcludeUnknownProjects
-	case "update_heartbeats_timeout":
-		return h.actionUpdateHeartbeatsTimeout
-	case "update_readme_stats_base_url":
-		return h.actionUpdateReadmeStatsBaseUrl
-	case "add_api_key":
-		return h.actionAddApiKey
-	case "delete_api_key":
-		return h.actionDeleteApiKey
-	case "webauthn_add":
-		return h.actionWebAuthnAdd
-	case "webauthn_delete":
-		return h.actionWebAuthnDelete
-	}
-	return nil
-}
-
 func (h *SettingsHandler) GetWebAuthnOptions(w http.ResponseWriter, r *http.Request) {
 	if h.config.IsDev() {
 		loadTemplates()
@@ -264,6 +210,123 @@ func (h *SettingsHandler) GetWebAuthnOptions(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	routeutils.RespondJSON(w, http.StatusOK, webAuthnOptions)
+}
+
+func (h *SettingsHandler) GetWakatimeOauthCallback(w http.ResponseWriter, r *http.Request) {
+	oauthConfig := h.getWakatimeOauthConfig()
+	if oauthConfig == nil {
+		routeutils.SetError(r, w, "WakaTime OAuth is not configured on this server")
+		http.Redirect(w, r, h.config.Server.BasePath+"/settings", http.StatusFound)
+		return
+	}
+
+	// check whether authorization failed on wakatime's end (e.g. user denied access)
+	if errParam := r.URL.Query().Get("error"); errParam != "" {
+		conf.Log().Request(r).Warn("wakatime oauth callback returned error", "error", errParam)
+		routeutils.SetError(r, w, "connection to WakaTime failed or was denied")
+		http.Redirect(w, r, h.config.Server.BasePath+"/settings", http.StatusFound)
+		return
+	}
+
+	// validate oauth state param
+	savedState := routeutils.GetWakatimeOauthState(r)
+	state := r.URL.Query().Get("state")
+	if state == "" || savedState != state {
+		errMsg := "suspicious operation, got invalid state in wakatime oauth callback"
+		conf.Log().Request(r).Error(errMsg, "saved_state", savedState, "state", state)
+		routeutils.SetError(r, w, errMsg)
+		http.Redirect(w, r, h.config.Server.BasePath+"/settings", http.StatusFound)
+		return
+	}
+	routeutils.ClearWakatimeOauthState(r, w)
+
+	code := r.URL.Query().Get("code")
+	if code == "" {
+		routeutils.SetError(r, w, "no authorization code provided by WakaTime")
+		http.Redirect(w, r, h.config.Server.BasePath+"/settings", http.StatusFound)
+		return
+	}
+
+	// exchange authorization code for access and refresh tokens
+	// note: refresh token is currently never used, see my comment in user model for details
+	token, err := oauthConfig.Exchange(r.Context(), code) // opaque strings, no jwts
+	if err != nil {
+		conf.Log().Request(r).Error("failed to exchange wakatime oauth authorization code for access token", "error", err)
+		routeutils.SetError(r, w, "failed to exchange authorization code for access token")
+		http.Redirect(w, r, h.config.Server.BasePath+"/settings", http.StatusFound)
+		return
+	}
+
+	user := middlewares.GetPrincipal(r)
+	if _, err := h.userSrvc.SetWakatimeOAuthCredentials(user, token.AccessToken, token.RefreshToken); err != nil {
+		conf.Log().Request(r).Error("failed to save wakatime oauth credentials", "userID", user.ID, "error", err)
+		routeutils.SetError(r, w, conf.ErrInternalServerError)
+		http.Redirect(w, r, h.config.Server.BasePath+"/settings", http.StatusFound)
+		return
+	}
+
+	slog.Info("connected user to WakaTime via OAuth 2", "userID", user.ID)
+
+	routeutils.SetSuccess(r, w, "Successfully connected your WakaTime account")
+	http.Redirect(w, r, h.config.Server.BasePath+"/settings", http.StatusFound)
+}
+
+func (h *SettingsHandler) dispatchAction(action string) action {
+	switch action {
+	case "change_password":
+		return h.actionChangePassword
+	case "change_userid":
+		return h.actionChangeUserId
+	case "update_user":
+		return h.actionUpdateUser
+	case "reset_apikey":
+		return h.actionResetApiKey
+	case "delete_alias":
+		return h.actionDeleteAlias
+	case "add_alias":
+		return h.actionAddAlias
+	case "add_label":
+		return h.actionAddLabel
+	case "delete_label":
+		return h.actionDeleteLabel
+	case "delete_mapping":
+		return h.actionDeleteLanguageMapping
+	case "add_mapping":
+		return h.actionAddLanguageMapping
+	case "update_sharing":
+		return h.actionUpdateSharing
+	case "update_leaderboard":
+		return h.actionUpdateLeaderboard
+	case "toggle_wakatime":
+		return h.actionSetWakatimeApiKey
+	case "connect_wakatime":
+		return h.actionConnectWakatime
+	case "import_wakatime":
+		return h.actionImportWakatime
+	case "regenerate_summaries":
+		return h.actionRegenerateSummaries
+	case "clear_data":
+		return h.actionClearData
+	case "delete_account":
+		return h.actionDeleteUser
+	case "generate_invite":
+		return h.actionGenerateInvite
+	case "update_unknown_projects":
+		return h.actionUpdateExcludeUnknownProjects
+	case "update_heartbeats_timeout":
+		return h.actionUpdateHeartbeatsTimeout
+	case "update_readme_stats_base_url":
+		return h.actionUpdateReadmeStatsBaseUrl
+	case "add_api_key":
+		return h.actionAddApiKey
+	case "delete_api_key":
+		return h.actionDeleteApiKey
+	case "webauthn_add":
+		return h.actionWebAuthnAdd
+	case "webauthn_delete":
+		return h.actionWebAuthnDelete
+	}
+	return nil
 }
 
 func (h *SettingsHandler) actionUpdateUser(w http.ResponseWriter, r *http.Request) actionResult {
@@ -709,6 +772,21 @@ func (h *SettingsHandler) actionSetWakatimeApiKey(w http.ResponseWriter, r *http
 	return actionResult{http.StatusOK, "Wakatime API Key updated successfully", "", nil}
 }
 
+func (h *SettingsHandler) actionConnectWakatime(w http.ResponseWriter, r *http.Request) actionResult {
+	if h.config.IsDev() {
+		loadTemplates()
+	}
+
+	oauthConfig := h.getWakatimeOauthConfig()
+	if oauthConfig == nil {
+		return actionResult{http.StatusForbidden, "", "WakaTime OAuth is not configured on this server", nil}
+	}
+
+	state := routeutils.SetNewWakatimeOauthState(r, w)
+	http.Redirect(w, r, oauthConfig.AuthCodeURL(state), http.StatusFound)
+	return actionResult{-1, "", "", nil} // action responded itself
+}
+
 func (h *SettingsHandler) actionImportWakatime(w http.ResponseWriter, r *http.Request) actionResult {
 	if h.config.IsDev() {
 		loadTemplates()
@@ -938,6 +1016,24 @@ func (h *SettingsHandler) actionGenerateInvite(w http.ResponseWriter, r *http.Re
 		&map[string]interface{}{
 			valueInviteCode: inviteCode,
 		},
+	}
+}
+
+func (h *SettingsHandler) getWakatimeOauthConfig() *oauth2.Config {
+	if h.config.App.WakatimeClientId == "" || h.config.App.WakatimeClientSecret == "" {
+		return nil
+	}
+
+	return &oauth2.Config{
+		ClientID:     h.config.App.WakatimeClientId,
+		ClientSecret: h.config.App.WakatimeClientSecret,
+		Scopes:       conf.WakatimeOAuthScopes,
+		Endpoint: oauth2.Endpoint{
+			AuthURL:   conf.WakatimeOAuthAuthUrl,
+			TokenURL:  conf.WakatimeOAuthTokenUrl,
+			AuthStyle: oauth2.AuthStyleInParams, // wakatime expects client credentials in the POST body, see https://wakatime.com/developers#authentication
+		},
+		RedirectURL: h.config.Server.GetPublicUrl() + h.config.Server.BasePath + "/settings/oauth/wakatime/callback",
 	}
 }
 
@@ -1286,6 +1382,7 @@ func (h *SettingsHandler) buildViewModel(r *http.Request, w http.ResponseWriter,
 		WebAuthnCredentials:   user.Credentials,
 		ReadmeCardCustomTitle: readmeCardTitle,
 		DisableWebAuthn:       h.config.Security.DisableWebAuthn,
+		WakatimeOAuthEnabled:  h.getWakatimeOauthConfig() != nil,
 	}
 
 	return routeutils.WithSessionMessages(vm, r, w)

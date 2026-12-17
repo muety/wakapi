@@ -148,6 +148,8 @@ func (r *UserRepository) Update(user *models.User) (*models.User, error) {
 		"share_activity_chart":     user.ShareActivityChart,
 		"wakatime_api_key":         user.WakatimeApiKey,
 		"wakatime_api_url":         user.WakatimeApiUrl,
+		"wakatime_access_token":    user.WakatimeAccessToken,
+		"wakatime_refresh_token":   user.WakatimeRefreshToken,
 		"has_data":                 user.HasData,
 		"reset_token":              user.ResetToken,
 		"unsubscribe_token":        user.UnsubscribeToken,

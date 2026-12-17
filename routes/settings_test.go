@@ -10,9 +10,11 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/gorilla/securecookie"
 	"github.com/muety/wakapi/config"
 	"github.com/muety/wakapi/mocks"
 	"github.com/muety/wakapi/models"
+	routeutils "github.com/muety/wakapi/routes/utils"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/suite"
 )
@@ -141,7 +143,7 @@ func (suite *SettingsHandlerTestSuite) TestSettingsHandler_ActionRegenerateSumma
 }
 
 func (suite *SettingsHandlerTestSuite) TestSettingsHandler_ActionSetWakatimeApiKey_DoesNotFollowRedirects() {
-	suite.Cfg.Env = "dev"  // to allow plain http and loopback addresses in ValidateWakatimeUrl
+	suite.Cfg.Env = "dev" // to allow plain http and loopback addresses in ValidateWakatimeUrl
 	suite.Cfg.Server.PublicNetUrl, _ = url.Parse("http://localhost:3000")
 
 	var redirectTargetHits atomic.Int32
@@ -150,7 +152,7 @@ func (suite *SettingsHandlerTestSuite) TestSettingsHandler_ActionSetWakatimeApiK
 		case config.WakatimeApiUserUrl:
 			http.Redirect(w, r, "/redirected", http.StatusFound)
 		case "/redirected":
-			redirectTargetHits.Add(1)  // must never be hit
+			redirectTargetHits.Add(1) // must never be hit
 			w.WriteHeader(http.StatusOK)
 		default:
 			w.WriteHeader(http.StatusUnauthorized)
@@ -202,4 +204,211 @@ func newWakatimeSettingsRequest(user *models.User, apiUrl string) *http.Request 
 	sharedData := config.NewSharedData()
 	sharedData.Set(config.MiddlewareKeyPrincipal, user)
 	return req.WithContext(context.WithValue(req.Context(), config.KeySharedData, sharedData))
+}
+
+const (
+	testWakatimeOauthClientId     = "test-client-id"
+	testWakatimeOauthClientSecret = "test-client-secret"
+	testWakatimeOauthState        = "some-state"
+	testWakatimeOauthCode         = "some-code"
+	testWakatimeOauthAccessToken  = "waka_tok_123"
+	testWakatimeOauthRefreshToken = "waka_ref_456"
+)
+
+func (suite *SettingsHandlerTestSuite) TestSettingsHandler_WakatimeOauthConfig_DisabledByDefault() {
+	suite.Nil(suite.Sut.getWakatimeOauthConfig())
+}
+
+func (suite *SettingsHandlerTestSuite) TestSettingsHandler_WakatimeOauthConfig() {
+	suite.setupWakatimeOauth()
+
+	oauthConfig := suite.Sut.getWakatimeOauthConfig()
+
+	suite.NotNil(oauthConfig)
+	suite.Equal(testWakatimeOauthClientId, oauthConfig.ClientID)
+	suite.Equal(testWakatimeOauthClientSecret, oauthConfig.ClientSecret)
+	suite.Equal(config.WakatimeOAuthScopes, oauthConfig.Scopes)
+	suite.Equal(config.WakatimeOAuthAuthUrl, oauthConfig.Endpoint.AuthURL)
+	suite.Equal(config.WakatimeOAuthTokenUrl, oauthConfig.Endpoint.TokenURL)
+	suite.Equal("http://localhost:3000/settings/oauth/wakatime/callback", oauthConfig.RedirectURL)
+}
+
+func (suite *SettingsHandlerTestSuite) TestSettingsHandler_ActionConnectWakatime_NotConfigured() {
+	user := &models.User{ID: "test_user"}
+	r := newWakatimeOauthRequest(user, http.MethodPost, "/settings")
+	w := httptest.NewRecorder()
+
+	result := suite.Sut.actionConnectWakatime(w, r)
+
+	suite.Equal(http.StatusForbidden, result.code)
+	suite.Contains(result.error, "not configured")
+	suite.UserService.AssertNotCalled(suite.T(), "SetWakatimeOAuthCredentials", mock.Anything, mock.Anything, mock.Anything)
+}
+
+func (suite *SettingsHandlerTestSuite) TestSettingsHandler_ActionConnectWakatime_RedirectsToAuthorizeEndpoint() {
+	suite.setupWakatimeOauth()
+	user := &models.User{ID: "test_user"}
+	r := newWakatimeOauthRequest(user, http.MethodPost, "/settings")
+	w := httptest.NewRecorder()
+
+	result := suite.Sut.actionConnectWakatime(w, r)
+
+	suite.Equal(-1, result.code) // action responded itself by redirecting
+
+	location, err := url.Parse(w.Header().Get("Location"))
+	suite.NoError(err)
+	suite.Equal(config.WakatimeOAuthAuthUrl, location.Scheme+"://"+location.Host+location.Path)
+	suite.Equal(testWakatimeOauthClientId, location.Query().Get("client_id"))
+	suite.Equal("code", location.Query().Get("response_type"))
+	suite.Equal("http://localhost:3000/settings/oauth/wakatime/callback", location.Query().Get("redirect_uri"))
+	suite.NotEmpty(location.Query().Get("state"))
+
+	// a fresh state must have been stored in the user's session for later validation
+	session, _ := config.GetSessionStore().Get(r, config.CookieKeySession)
+	suite.Equal(location.Query().Get("state"), session.Values[config.SessionValueWakatimeOauthState])
+}
+
+func (suite *SettingsHandlerTestSuite) TestSettingsHandler_OauthCallback_NotConfigured() {
+	user := &models.User{ID: "test_user"}
+	r := newWakatimeOauthRequest(user, http.MethodGet, "/settings/oauth/wakatime/callback?code=some-code&state=some-state")
+	w := httptest.NewRecorder()
+
+	suite.Sut.GetWakatimeOauthCallback(w, r)
+
+	suite.Equal(http.StatusFound, w.Code)
+	suite.Equal("/settings", w.Header().Get("Location"))
+	suite.Equal("WakaTime OAuth is not configured on this server", suite.getSessionError(r))
+	suite.UserService.AssertNotCalled(suite.T(), "SetWakatimeOAuthCredentials", mock.Anything, mock.Anything, mock.Anything)
+}
+
+func (suite *SettingsHandlerTestSuite) TestSettingsHandler_OauthCallback_InvalidState() {
+	suite.setupWakatimeOauth()
+	user := &models.User{ID: "test_user"}
+	r := newWakatimeOauthRequest(user, http.MethodGet, "/settings/oauth/wakatime/callback?code=some-code&state=tampered-state")
+	w := httptest.NewRecorder()
+	routeutils.SetWakatimeOauthState(testWakatimeOauthState, r, w)
+
+	suite.Sut.GetWakatimeOauthCallback(w, r)
+
+	suite.Equal(http.StatusFound, w.Code)
+	suite.Equal("/settings", w.Header().Get("Location"))
+	suite.Equal("suspicious operation, got invalid state in wakatime oauth callback", suite.getSessionError(r))
+	suite.UserService.AssertNotCalled(suite.T(), "SetWakatimeOAuthCredentials", mock.Anything, mock.Anything, mock.Anything)
+}
+
+func (suite *SettingsHandlerTestSuite) TestSettingsHandler_OauthCallback_DeniedAccess() {
+	suite.setupWakatimeOauth()
+	user := &models.User{ID: "test_user"}
+	r := newWakatimeOauthRequest(user, http.MethodGet, "/settings/oauth/wakatime/callback?error=access_denied")
+	w := httptest.NewRecorder()
+
+	suite.Sut.GetWakatimeOauthCallback(w, r)
+
+	suite.Equal(http.StatusFound, w.Code)
+	suite.Equal("/settings", w.Header().Get("Location"))
+	suite.Equal("connection to WakaTime failed or was denied", suite.getSessionError(r))
+	suite.UserService.AssertNotCalled(suite.T(), "SetWakatimeOAuthCredentials", mock.Anything, mock.Anything, mock.Anything)
+}
+
+func (suite *SettingsHandlerTestSuite) TestSettingsHandler_OauthCallback_ExchangeFailure() {
+	suite.setupWakatimeOauth()
+	restore := suite.mockWakatimeOauthTokenEndpoint(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"error": "server_error"}`))
+	}))
+	defer restore()
+
+	user := &models.User{ID: "test_user"}
+	r := newWakatimeOauthRequest(user, http.MethodGet, "/settings/oauth/wakatime/callback?code="+testWakatimeOauthCode+"&state="+testWakatimeOauthState)
+	w := httptest.NewRecorder()
+	routeutils.SetWakatimeOauthState(testWakatimeOauthState, r, w)
+
+	suite.Sut.GetWakatimeOauthCallback(w, r)
+
+	suite.Equal(http.StatusFound, w.Code)
+	suite.Equal("/settings", w.Header().Get("Location"))
+	suite.Equal("failed to exchange authorization code for access token", suite.getSessionError(r))
+	suite.UserService.AssertNotCalled(suite.T(), "SetWakatimeOAuthCredentials", mock.Anything, mock.Anything, mock.Anything)
+}
+
+func (suite *SettingsHandlerTestSuite) TestSettingsHandler_OauthCallback_Success() {
+	suite.setupWakatimeOauth()
+
+	tokenRequestForm := make(chan url.Values, 1)
+	restore := suite.mockWakatimeOauthTokenEndpoint(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		tokenRequestForm <- r.PostForm
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_token": "` + testWakatimeOauthAccessToken + `", "refresh_token": "` + testWakatimeOauthRefreshToken + `", "token_type": "bearer"}`))
+	}))
+	defer restore()
+
+	user := &models.User{ID: "test_user"}
+	r := newWakatimeOauthRequest(user, http.MethodGet, "/settings/oauth/wakatime/callback?code="+testWakatimeOauthCode+"&state="+testWakatimeOauthState)
+	w := httptest.NewRecorder()
+	routeutils.SetWakatimeOauthState(testWakatimeOauthState, r, w)
+
+	suite.UserService.On("SetWakatimeOAuthCredentials", user, testWakatimeOauthAccessToken, testWakatimeOauthRefreshToken).Return(user, nil).Once()
+
+	suite.Sut.GetWakatimeOauthCallback(w, r)
+
+	suite.Equal(http.StatusFound, w.Code)
+	suite.Equal("/settings", w.Header().Get("Location"))
+	suite.Equal("Successfully connected your WakaTime account", suite.getSessionSuccess(r))
+	suite.UserService.AssertCalled(suite.T(), "SetWakatimeOAuthCredentials", user, testWakatimeOauthAccessToken, testWakatimeOauthRefreshToken)
+	suite.UserService.AssertNumberOfCalls(suite.T(), "SetWakatimeOAuthCredentials", 1)
+
+	// the token endpoint must have been called with the expected OAuth 2.0 parameters
+	form := <-tokenRequestForm
+	suite.Equal("authorization_code", form.Get("grant_type"))
+	suite.Equal(testWakatimeOauthCode, form.Get("code"))
+	suite.Equal(testWakatimeOauthClientId, form.Get("client_id"))
+	suite.Equal(testWakatimeOauthClientSecret, form.Get("client_secret"))
+	suite.Equal("http://localhost:3000/settings/oauth/wakatime/callback", form.Get("redirect_uri"))
+}
+
+// sets the app config's WakaTime OAuth client credentials and (re)initializes the cookie-based session store
+func (suite *SettingsHandlerTestSuite) setupWakatimeOauth() {
+	suite.Cfg.Security.CookieKeyBytes = securecookie.GenerateRandomKey(128)
+	suite.Cfg.Server.PublicUrl = "http://localhost:3000"
+	suite.Cfg.App.WakatimeClientId = testWakatimeOauthClientId
+	suite.Cfg.App.WakatimeClientSecret = testWakatimeOauthClientSecret
+	config.InitializeCookies()
+}
+
+// points WakaTime's token endpoint to a throwaway test server and returns a function restoring the original endpoint
+func (suite *SettingsHandlerTestSuite) mockWakatimeOauthTokenEndpoint(handler http.HandlerFunc) (restore func()) {
+	srv := httptest.NewServer(handler)
+	oldTokenUrl := config.WakatimeOAuthTokenUrl
+	config.WakatimeOAuthTokenUrl = srv.URL
+	return func() {
+		config.WakatimeOAuthTokenUrl = oldTokenUrl
+		srv.Close()
+	}
+}
+
+func newWakatimeOauthRequest(user *models.User, method string, target string) *http.Request {
+	req := httptest.NewRequest(method, target, nil)
+	sharedData := config.NewSharedData()
+	sharedData.Set(config.MiddlewareKeyPrincipal, user)
+	return req.WithContext(context.WithValue(req.Context(), config.KeySharedData, sharedData))
+}
+
+func (suite *SettingsHandlerTestSuite) getSessionError(r *http.Request) string {
+	session, _ := config.GetSessionStore().Get(r, config.CookieKeySession)
+	if errors := session.Flashes("error"); len(errors) > 0 {
+		return errors[0].(string)
+	}
+	return ""
+}
+
+func (suite *SettingsHandlerTestSuite) getSessionSuccess(r *http.Request) string {
+	session, _ := config.GetSessionStore().Get(r, config.CookieKeySession)
+	if successes := session.Flashes("success"); len(successes) > 0 {
+		return successes[0].(string)
+	}
+	return ""
 }

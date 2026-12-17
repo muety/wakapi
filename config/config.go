@@ -47,15 +47,16 @@ const (
 	KeyInviteCode                   = "invite"
 	KeySharedData                   = "shared_data"
 
-	CookieKeySession              = "wakapi_session"
-	CookieKeyAuth                 = "wakapi_auth"
-	CookieKeyOidcIdToken          = "oidc_id_token"
-	CookieKeyOidcRefreshToken     = "oidc_refresh_token"
-	CookieKeyOidcProvider         = "oidc_provider"
-	SessionValueOidcState         = "oidc_state"
-	SessionValueOidcVerifier      = "oidc_verifier"
-	SessionValueWebAuthn          = "webauthn_session"
-	SessionValueWebAuthnExpiresAt = "webauthn_session_expires_at"
+	CookieKeySession               = "wakapi_session"
+	CookieKeyAuth                  = "wakapi_auth"
+	CookieKeyOidcIdToken           = "oidc_id_token"
+	CookieKeyOidcRefreshToken      = "oidc_refresh_token"
+	CookieKeyOidcProvider          = "oidc_provider"
+	SessionValueOidcState          = "oidc_state"
+	SessionValueOidcVerifier       = "oidc_verifier"
+	SessionValueWakatimeOauthState = "wakatime_oauth_state"
+	SessionValueWebAuthn           = "webauthn_session"
+	SessionValueWebAuthnExpiresAt  = "webauthn_session_expires_at"
 
 	SimpleDateFormat     = "2006-01-02"
 	SimpleDateTimeFormat = "2006-01-02 15:04:05"
@@ -76,6 +77,15 @@ const (
 	WakatimeApiMachineNamesUrl   = "/users/current/machine_names"
 	WakatimeApiDataDumpUrl       = "/users/current/data_dumps"
 )
+
+var (
+	// https://wakatime.com/developers/#authentication
+	// little hack: these are vars instead of consts so we can override them in tests
+	WakatimeOAuthAuthUrl  = "https://wakatime.com/oauth/authorize"
+	WakatimeOAuthTokenUrl = "https://wakatime.com/oauth/token"
+)
+
+var WakatimeOAuthScopes = []string{"read_heartbeats", "write_heartbeats"}
 
 const (
 	MailProviderSmtp = "smtp"
@@ -111,7 +121,9 @@ type appConfig struct {
 	ImportBackoffMin          int                          `yaml:"import_backoff_min" default:"5" env:"WAKAPI_IMPORT_BACKOFF_MIN"`
 	ImportMaxRate             int                          `yaml:"import_max_rate" default:"24" env:"WAKAPI_IMPORT_MAX_RATE"` // at max one successful import every x hours
 	ImportBatchSize           int                          `yaml:"import_batch_size" default:"50" env:"WAKAPI_IMPORT_BATCH_SIZE"`
-	ImportHostsWhitelist      []string                     `yaml:"import_hosts_whitelist"` // or WAKAPI_IMPORT_HOSTS_WHITELIST (read manually during load)
+	ImportHostsWhitelist      []string                     `yaml:"import_hosts_whitelist"`                                     // or WAKAPI_IMPORT_HOSTS_WHITELIST (read manually during load)
+	WakatimeClientId          string                       `yaml:"wakatime_client_id" env:"WAKAPI_WAKATIME_CLIENT_ID"`         // OAuth 2 client id for the WakaTime API integration, obtained from https://wakatime.com/apps (leave empty to disable)
+	WakatimeClientSecret      string                       `yaml:"wakatime_client_secret" env:"WAKAPI_WAKATIME_CLIENT_SECRET"` // OAuth 2 client secret for the WakaTime API integration
 	InactiveDays              int                          `yaml:"inactive_days" default:"7" env:"WAKAPI_INACTIVE_DAYS"`
 	HeartbeatMaxAge           string                       `yaml:"heartbeat_max_age" default:"168h" env:"WAKAPI_HEARTBEAT_MAX_AGE"`
 	CountCacheTTLMin          int                          `yaml:"count_cache_ttl_min" default:"30" env:"WAKAPI_COUNT_CACHE_TTL_MIN"`

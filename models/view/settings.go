@@ -21,6 +21,7 @@ type SettingsViewModel struct {
 	ApiKeys               []*SettingsApiKeys
 	WebAuthnCredentials   []*models.WebAuthnCredential
 	DisableWebAuthn       bool
+	WakatimeOAuthEnabled  bool
 }
 
 type SettingsVMCombinedAlias struct {

@@ -181,6 +181,7 @@ type IUserService interface {
 	ChangeUserId(*models.User, string) (*models.User, error)
 	ResetApiKey(*models.User) (*models.User, error)
 	SetWakatimeApiCredentials(*models.User, string, string) (*models.User, error)
+	SetWakatimeOAuthCredentials(*models.User, string, string) (*models.User, error)
 	GenerateResetToken(*models.User) (*models.User, error)
 	GenerateUnsubscribeToken(*models.User) (*models.User, error)
 	FlushCache()

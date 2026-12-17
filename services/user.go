@@ -378,6 +378,28 @@ func (srv *UserService) SetWakatimeApiCredentials(user *models.User, apiKey stri
 	return user, nil
 }
 
+// SetWakatimeOAuthCredentials stores an OAuth 2 access / refresh token pair for the WakaTime API,
+// obtained through the authorization code flow (see https://wakatime.com/developers#authentication).
+func (srv *UserService) SetWakatimeOAuthCredentials(user *models.User, accessToken string, refreshToken string) (*models.User, error) {
+	srv.FlushUserCache(user.ID)
+
+	if accessToken != user.WakatimeAccessToken {
+		if _, err := srv.repository.UpdateField(user, "wakatime_access_token", accessToken); err != nil {
+			return nil, err
+		}
+		user.WakatimeAccessToken = accessToken
+	}
+
+	if refreshToken != user.WakatimeRefreshToken {
+		if _, err := srv.repository.UpdateField(user, "wakatime_refresh_token", refreshToken); err != nil {
+			return nil, err
+		}
+		user.WakatimeRefreshToken = refreshToken
+	}
+
+	return user, nil
+}
+
 func (srv *UserService) GenerateResetToken(user *models.User) (*models.User, error) {
 	return srv.repository.UpdateField(user, "reset_token", uuid.NewV4().String())
 }

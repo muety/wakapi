@@ -757,47 +757,81 @@
 
         <div v-cloak id="integrations" class="tab flex flex-col space-y-4" v-show="isActive('integrations')">
             <form action="" method="post" class="w-full lg:w-3/4">
-                <input type="hidden" name="action" value="toggle_wakatime">
-
-                {{ $placeholderText := "WakaTime API key" }}
-                {{ if .User.WakatimeApiKey }}
-                {{ $placeholderText = "********" }}
-                {{ end }}
+                <input type="hidden" name="action" value="connect_wakatime">
 
                 <div class="flex flex-wrap md:flex-nowrap mb-8 gap-x-4">
                     <div class="w-full md:w-1/2 mb-4 md:mb-0 inline-block">
-                        <label class="font-semibold text-foreground text-lg" for="select-timezone">WakaTime</label>
+                        <label class="font-semibold text-foreground text-lg">WakaTime</label>
                         <span class="block text-sm text-muted">
-                            You can connect Wakapi with the official WakaTime (or another Wakapi instance, when optionally specifying a custom API URL) in a way that all heartbeats sent to Wakapi are relayed. This way, you can use both services at the same time. To get started, get your API key at WakaTime's <a class="link" href="https://wakatime.com/settings/account" rel="noopener noreferrer" target="_blank">account settings</a> and paste it here.<br><br>
-                            To forward data to another Wakapi instance, use <span class="text-xs font-mono">https://&lt;your-server&gt;/api/compat/wakatime/v1</span> as a URL.<br><br>
-                            Please note: When enabling this feature, the operators of this server will, in theory, have unlimited access to your data stored in WakaTime. If you are concerned about your privacy, please do not enable this integration or wait for OAuth 2 authentication (<a
-                                class="link" target="_blank" href="https://github.com/muety/wakapi/issues/94" rel="noopener noreferrer">#94</a>) to be implemented.
+                            Connect Wakapi with the official WakaTime via OAuth 2. You will be redirected to WakaTime's website and asked to grant Wakapi access to your account. This allows importing your coding history from, and relaying heartbeats to WakaTime, without having to copy &amp; paste an API key (<a class="link" target="_blank" href="https://github.com/muety/wakapi/issues/94" rel="noopener noreferrer">#94</a>).<br><br>
+                            {{ if not .WakatimeOAuthEnabled }}
+                            Please note: OAuth 2 has not been set up on this server yet. The server's administrator needs to create a WakaTime OAuth app at <a class="link" href="https://wakatime.com/apps" rel="noopener noreferrer" target="_blank">wakatime.com/apps</a> and configure its client id and secret.
+                            {{ else }}
+                            Please note: When enabling this feature, the operators of this server will, in theory, have unlimited access to your data stored in WakaTime.
+                            {{ end }}
                         </span>
                     </div>
-                    <div class="w-full md:w-1/2">
-                        <input type="url" name="api_url" id="wakatime_api_url"
-                               class="w-full appearance-none bg-card text-foreground outline-none rounded py-2 px-4 mb-2 {{ if not .User.WakatimeApiKey }}focus:bg-focused{{ end }} {{ if .User.WakatimeApiKey }}cursor-not-allowed{{ end }}"
-                               placeholder="{{ defaultWakatimeUrl }}" {{ if .User.WakatimeApiKey }}readonly{{ end }} value="{{ .User.WakaTimeURL "" }}">
-                        <input type="password" name="api_key" id="wakatime_api_key"
-                               class="w-full appearance-none bg-card text-foreground outline-none rounded py-2 px-4 mt-2 {{ if not .User.WakatimeApiKey }}focus:bg-focused{{ end }} {{ if .User.WakatimeApiKey }}cursor-not-allowed{{ end }}"
-                               placeholder="{{ $placeholderText }}" {{ if .User.WakatimeApiKey }}readonly{{ end }}>
+                    <div class="w-full md:w-1/2 grid gap-2 grid-cols-2 items-baseline">
+                        {{ if .WakatimeOAuthEnabled }}
                         <div class="mt-2 text-foreground">
-                            <input type="checkbox" name="use_legacy_importer" id="use_legacy_importer_tmp" class="mr-1 cursor-pointer">
-                            <label for="use_legacy_importer_tmp" class="mx-1">Use legacy importer</label>
-                            <span class="cursor-help" title="If WakaTime import fails repeatedly, you may want to fall back to an older, less efficient importer mechanism">&#9432;</span>
+                            {{ if .User.WakatimeAccessToken }}
+                            <span class="font-semibold">Status:</span> <span class="text-green-500 ml-2">&#10003; Connected</span>
+                            {{ end }}
                         </div>
+                        <div class="flex justify-end mt-4 items-baseline">
+                            <button type="submit" class="btn-primary">
+                                {{ if .User.WakatimeAccessToken }}Reconnect{{ else }}Connect with WakaTime{{ end }}
+                            </button>
+                        </div>
+                        {{ end }}
                     </div>
                 </div>
-
-                <div class="flex justify-end mt-4">
-                    {{ if not .User.WakatimeApiKey }}
-                    <button type="submit" class="btn-primary">Connect</button>
-                    {{ else }}
-                    <button id="btn-import-wakatime" type="button" class="py-2 px-4 font-semibold rounded bg-card hover:bg-focused text-primary text-sm mr-1" @click.stop="confirmWakatimeImport">Import Data</button>
-                    <button type="submit" class="btn-danger ml-1">Disconnect</button>
-                    {{ end }}
-                </div>
             </form>
+
+            <details class="w-full lg:w-3/4">
+                <summary class="cursor-pointer font-semibold text-secondary text-sm">Advanced: connect via WakaTime API key (deprecated)</summary>
+                <form action="" method="post" class="mt-4">
+                    <input type="hidden" name="action" value="toggle_wakatime">
+
+                    {{ $placeholderText := "WakaTime API key" }}
+                    {{ if .User.WakatimeApiKey }}
+                    {{ $placeholderText = "********" }}
+                    {{ end }}
+
+                    <div class="flex flex-wrap md:flex-nowrap mb-8 gap-x-4">
+                        <div class="w-full md:w-1/2 mb-4 md:mb-0 inline-block">
+                            <label class="font-semibold text-foreground text-lg">WakaTime (API key)</label>
+                            <span class="block text-sm text-muted">
+                                You can connect Wakapi with another Wakapi instance in a way that all heartbeats sent to Wakapi are relayed. This way, you can use both services at the same time. To get started, get your API key at the other instance's account settings and paste it here.<br><br>
+                                To forward data to another Wakapi instance, use <span class="text-xs font-mono">https://&lt;your-server&gt;/api/compat/wakatime/v1</span> as a URL.<br><br>
+                                Please note: WakaTime API keys are deprecated and have become write-only, meaning they cannot be used to import data from the official WakaTime service anymore. Use the OAuth 2 integration above instead. When enabling this feature, the operators of this server will, in theory, have unlimited access to your data stored on the connected instance. If you are concerned about your privacy, please do not enable this integration.
+                            </span>
+                        </div>
+                        <div class="w-full md:w-1/2">
+                            <input type="url" name="api_url" id="wakatime_api_url"
+                                   class="w-full appearance-none bg-card text-foreground outline-none rounded py-2 px-4 mb-2 {{ if not .User.WakatimeApiKey }}focus:bg-focused{{ end }} {{ if .User.WakatimeApiKey }}cursor-not-allowed{{ end }}"
+                                   placeholder="{{ defaultWakatimeUrl }}" {{ if .User.WakatimeApiKey }}readonly{{ end }} value="{{ .User.WakaTimeURL "" }}">
+                            <input type="password" name="api_key" id="wakatime_api_key"
+                                   class="w-full appearance-none bg-card text-foreground outline-none rounded py-2 px-4 mt-2 {{ if not .User.WakatimeApiKey }}focus:bg-focused{{ end }} {{ if .User.WakatimeApiKey }}cursor-not-allowed{{ end }}"
+                                   placeholder="{{ $placeholderText }}" {{ if .User.WakatimeApiKey }}readonly{{ end }}>
+                            <div class="mt-2 text-foreground">
+                                <input type="checkbox" name="use_legacy_importer" id="use_legacy_importer_tmp" class="mr-1 cursor-pointer">
+                                <label for="use_legacy_importer_tmp" class="mx-1">Use legacy importer</label>
+                                <span class="cursor-help" title="If WakaTime import fails repeatedly, you may want to fall back to an older, less efficient importer mechanism">&#9432;</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="flex justify-end mt-4">
+                        {{ if not .User.WakatimeApiKey }}
+                        <button type="submit" class="btn-primary">Connect</button>
+                        {{ else }}
+                        <button id="btn-import-wakatime" type="button" class="py-2 px-4 font-semibold rounded bg-card hover:bg-focused text-primary text-sm mr-1" @click.stop="confirmWakatimeImport">Import Data</button>
+                        <button type="submit" class="btn-danger ml-1">Disconnect</button>
+                        {{ end }}
+                    </div>
+                </form>
+            </details>
 
             <form action="" method="post" id="form-import-wakatime">
                 <input type="hidden" name="action" value="import_wakatime">
