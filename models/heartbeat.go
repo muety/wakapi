@@ -1,6 +1,7 @@
 package models
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -29,6 +30,15 @@ const (
 type HeartbeatExclusionFilter struct {
 	Type     string
 	Category string
+}
+
+var (
+	ErrInvalidHeartbeat  = errors.New("invalid heartbeat object")
+	ErrOutdatedHeartbeat = errors.New("outdated heartbeat object")
+)
+
+func HeartbeatMaxAgeHint(maxAge time.Duration) string {
+	return fmt.Sprintf("(older than server's heartbeat_max_age setting of %v hours)", int(maxAge.Hours()))
 }
 
 // ExcludeFromDurations holds heartbeats which shall be excluded when aggregating durations, and thus won't contribute to any kind of statistics.
@@ -82,6 +92,16 @@ func (h *Heartbeat) Valid() bool {
 func (h *Heartbeat) Timely(maxAge time.Duration) bool {
 	now := time.Now()
 	return now.Sub(h.Time.T()) <= maxAge && h.Time.T().Sub(now) < 1*time.Hour
+}
+
+func (h *Heartbeat) Validate(maxAge time.Duration) error {
+	if !h.Valid() {
+		return ErrInvalidHeartbeat
+	}
+	if !h.Timely(maxAge) {
+		return fmt.Errorf("%w %s", ErrOutdatedHeartbeat, HeartbeatMaxAgeHint(maxAge))
+	}
+	return nil
 }
 
 func (h *Heartbeat) Sanitize() *Heartbeat {

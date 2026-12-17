@@ -29,5 +29,5 @@ body:json {
 
 assert {
   res.status: eq 400
-  res.body: eq no valid heartbeat object given
+  res.body: eq no valid heartbeat object given, all are outdated (older than server's heartbeat_max_age setting of 168 hours)
 }

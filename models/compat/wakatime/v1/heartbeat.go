@@ -1,10 +1,13 @@
 package v1
 
 import (
+	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"time"
 
+	"github.com/duke-git/lancet/v2/condition"
 	"github.com/duke-git/lancet/v2/stream"
 
 	"github.com/muety/wakapi/models"
@@ -21,6 +24,7 @@ type HeartbeatResponseViewModel struct {
 type HeartbeatCreationResult struct {
 	Data   *HeartbeatResponseData
 	Status int
+	err    error
 }
 
 type HeartbeatCreationResults []*HeartbeatCreationResult
@@ -35,6 +39,40 @@ func (l HeartbeatCreationResults) None() bool {
 	return stream.FromSlice(l).AllMatch(func(r *HeartbeatCreationResult) bool {
 		return r.Status < 200 || r.Status >= 300
 	})
+}
+
+func (l HeartbeatCreationResults) Describe(maxAge time.Duration) string {
+	var hasInvalid, hasOutdated bool
+	for _, r := range l {
+		if r != nil && r.Status >= 200 && r.Status < 300 {
+			continue
+		}
+		if r != nil && errors.Is(r.err, models.ErrOutdatedHeartbeat) {
+			hasOutdated = true
+		} else {
+			hasInvalid = true
+		}
+	}
+	switch {
+	case hasInvalid && hasOutdated:
+		return fmt.Sprintf("no valid heartbeat object given, some are invalid and some are outdated %s", models.HeartbeatMaxAgeHint(maxAge))
+	case hasOutdated:
+		return fmt.Sprintf("no valid heartbeat object given, all are outdated %s", models.HeartbeatMaxAgeHint(maxAge))
+	default:
+		return "no valid heartbeat object given (invalid input)"
+	}
+}
+
+func NewHeartbeatCreationResult(err error) *HeartbeatCreationResult {
+	data := &HeartbeatResponseData{}
+	if err != nil {
+		data.Error = err.Error()
+	}
+	return &HeartbeatCreationResult{
+		Status: condition.Ternary(err != nil, http.StatusBadRequest, http.StatusCreated),
+		Data:   data,
+		err:    err,
+	}
 }
 
 var HeartbeatSuccess = &HeartbeatCreationResult{

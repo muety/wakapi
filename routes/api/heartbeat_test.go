@@ -101,7 +101,7 @@ func TestHeartbeatHandler_Post_Timeliness(t *testing.T) {
 
 		// Check second heartbeat (untimely) - should be 400
 		assert.Equal(t, float64(http.StatusBadRequest), response.Responses[1][1])
-		assert.Equal(t, "invalid heartbeat object", response.Responses[1][0].(map[string]interface{})["error"])
+		assert.Equal(t, "outdated heartbeat object (older than server's heartbeat_max_age setting of 168 hours)", response.Responses[1][0].(map[string]interface{})["error"])
 
 		heartbeatServiceMock.AssertExpectations(t)
 	})
@@ -128,6 +128,58 @@ func TestHeartbeatHandler_Post_Timeliness(t *testing.T) {
 		assert.Equal(t, http.StatusCreated, rec.Code)
 		heartbeatServiceMock.AssertExpectations(t)
 	})
+}
+
+func TestHeartbeatHandler_Post_AllFailed(t *testing.T) {
+	cfg := config.Empty()
+	cfg.App.HeartbeatMaxAge = "168h" // 7 days
+	config.Set(cfg)
+
+	userServiceMock := new(mocks.UserServiceMock)
+	heartbeatServiceMock := new(mocks.HeartbeatServiceMock)
+	handler := NewHeartbeatApiHandler(userServiceMock, heartbeatServiceMock, nil)
+
+	user := &models.User{ID: "testuser", HasData: true}
+	untimelyTime := time.Now().Add(-200 * time.Hour).Unix()
+
+	tests := []struct {
+		name     string
+		body     string
+		wantBody string
+	}{
+		{
+			name:     "when all heartbeats have invalid input, should report invalid input",
+			body:     `[{"entity": "foo.go"}, {"entity": "bar.go"}]`,
+			wantBody: "no valid heartbeat object given (invalid input)",
+		},
+		{
+			name:     "when all heartbeats are outdated, should report outdated",
+			body:     fmt.Sprintf(`[{"entity": "foo.go", "time": %d}, {"entity": "bar.go", "time": %d}]`, untimelyTime, untimelyTime),
+			wantBody: "no valid heartbeat object given, all are outdated (older than server's heartbeat_max_age setting of 168 hours)",
+		},
+		{
+			name:     "when heartbeats fail with mixed errors, should report mixed",
+			body:     fmt.Sprintf(`[{"entity": "foo.go"}, {"entity": "bar.go", "time": %d}]`, untimelyTime),
+			wantBody: "no valid heartbeat object given, some are invalid and some are outdated (older than server's heartbeat_max_age setting of 168 hours)",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/heartbeats", bytes.NewBufferString(tt.body))
+
+			sharedData := config.NewSharedData()
+			ctx := context.WithValue(req.Context(), config.KeySharedData, sharedData)
+			req = req.WithContext(ctx)
+			routeutils.SetPrincipal(req, user)
+
+			rec := httptest.NewRecorder()
+			handler.Post(rec, req)
+
+			assert.Equal(t, http.StatusBadRequest, rec.Code)
+			assert.Equal(t, tt.wantBody, rec.Body.String())
+		})
+	}
 }
 
 func TestHeartbeatHandler_Post_Placeholders(t *testing.T) {

@@ -94,10 +94,7 @@ func (h *HeartbeatApiHandler) Post(w http.ResponseWriter, r *http.Request) {
 
 	for i, hb := range heartbeats {
 		if hb == nil {
-			creationResults[i] = &v1.HeartbeatCreationResult{
-				Status: http.StatusBadRequest,
-				Data:   &v1.HeartbeatResponseData{Error: "invalid heartbeat object"},
-			}
+			creationResults[i] = v1.NewHeartbeatCreationResult(models.ErrInvalidHeartbeat)
 			continue
 		}
 
@@ -131,11 +128,8 @@ func (h *HeartbeatApiHandler) Post(w http.ResponseWriter, r *http.Request) {
 		hb.AIModel = aiModel
 		hb.UserAgent = userAgent
 
-		if !hb.Valid() || !hb.Timely(maxAge) {
-			creationResults[i] = &v1.HeartbeatCreationResult{
-				Status: http.StatusBadRequest,
-				Data:   &v1.HeartbeatResponseData{Error: "invalid heartbeat object"},
-			}
+		if err := hb.Validate(maxAge); err != nil {
+			creationResults[i] = v1.NewHeartbeatCreationResult(err)
 			continue
 		}
 
@@ -165,7 +159,7 @@ func (h *HeartbeatApiHandler) Post(w http.ResponseWriter, r *http.Request) {
 
 	if creationResults.None() {
 		w.WriteHeader(http.StatusBadRequest)
-		w.Write([]byte("no valid heartbeat object given"))
+		w.Write([]byte(creationResults.Describe(maxAge)))
 		return
 	}
 

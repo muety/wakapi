@@ -26,6 +26,33 @@ func TestHeartbeat_Valid_MissingUser(t *testing.T) {
 	assert.False(t, sut.Valid())
 }
 
+func TestHeartbeat_Validate(t *testing.T) {
+	now := time.Now()
+	user := &User{ID: "johndoe@example.org"}
+
+	// well-formed and timely
+	sut1 := &Heartbeat{User: user, UserID: user.ID, Time: CustomTime(now)}
+	assert.NoError(t, sut1.Validate(time.Hour))
+
+	// missing user -> invalid input
+	sut2 := &Heartbeat{Time: CustomTime(now)}
+	assert.ErrorIs(t, sut2.Validate(time.Hour), ErrInvalidHeartbeat)
+
+	// too old -> outdated; message includes the configured max age in hours
+	sut3 := &Heartbeat{User: user, UserID: user.ID, Time: CustomTime(now.Add(-200 * time.Hour))}
+	err3 := sut3.Validate(168 * time.Hour)
+	assert.ErrorIs(t, err3, ErrOutdatedHeartbeat)
+	assert.Equal(t, "outdated heartbeat object (older than server's heartbeat_max_age setting of 168 hours)", err3.Error())
+
+	// too far in the future -> likewise outdated (not timely)
+	sut4 := &Heartbeat{User: user, UserID: user.ID, Time: CustomTime(now.Add(2 * time.Hour))}
+	assert.ErrorIs(t, sut4.Validate(time.Hour), ErrOutdatedHeartbeat)
+
+	// invalid input takes precedence over untimeliness
+	sut5 := &Heartbeat{Time: CustomTime(now.Add(-2 * time.Hour))}
+	assert.ErrorIs(t, sut5.Validate(time.Hour), ErrInvalidHeartbeat)
+}
+
 func TestHeartbeat_Augment(t *testing.T) {
 	testMappings := map[string]string{
 		"py":        "Python3",
