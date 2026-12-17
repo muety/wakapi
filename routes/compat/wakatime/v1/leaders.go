@@ -33,8 +33,13 @@ func NewLeadersHandler(userService services.IUserService, leaderboardService ser
 }
 
 func (h *LeadersHandler) RegisterRoutes(router chi.Router) {
+	authMiddleware := middlewares.NewApiAuthenticateMiddleware(h.userSrvc)
+	if !h.config.App.LeaderboardRequireAuth {
+		authMiddleware = authMiddleware.WithOptionalFor("/")
+	}
+
 	router.Group(func(r chi.Router) {
-		r.Use(middlewares.NewApiAuthenticateMiddleware(h.userSrvc).WithOptionalFor("/").Handler)
+		r.Use(authMiddleware.Handler)
 		r.Get("/compat/wakatime/v1/leaders", h.Get)
 	})
 }
@@ -163,7 +168,7 @@ func (h *LeadersHandler) buildViewModel(globalLeaderboard, languageLeaderboard m
 					}
 				}),
 			},
-			User: v1.NewFromUser(entry.User),
+			User: v1.NewPublicFromUser(entry.User),
 		})
 	}
 

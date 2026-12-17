@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/duke-git/lancet/v2/condition"
 	"github.com/muety/wakapi/config"
 	"github.com/muety/wakapi/models"
 )
@@ -36,26 +37,39 @@ type User struct {
 }
 
 func NewFromUser(user *models.User) *User {
-	cfg := config.Get()
 	tz, _ := time.Now().Zone()
 	if user.Location != "" {
 		tz = user.Location
 	}
 
-	avatarURL := user.AvatarURL(cfg.App.AvatarURLTemplate)
+	userVm := newUser(user, true)
+	userVm.TimeZone = tz
+	userVm.CreatedAt = user.CreatedAt
+	userVm.ModifiedAt = user.CreatedAt
+	return userVm
+}
 
+// NewPublicFromUser renders a user as seen by other users, i.e. without anything private to that user
+func NewPublicFromUser(user *models.User) *User {
+	return newUser(user, false)
+}
+
+func newUser(user *models.User, isSelf bool) *User {
+	cfg := config.Get()
+	avatarURL := user.AvatarURL(cfg.App.AvatarURLTemplate)
 	if !strings.HasPrefix(avatarURL, "http") {
 		avatarURL = fmt.Sprintf("%s%s/%s", cfg.Server.GetPublicUrl(), cfg.Server.BasePath, avatarURL)
+	}
+
+	if !isSelf && user.Email != "" && strings.Contains(avatarURL, user.Email) {
+		avatarURL = ""
 	}
 
 	return &User{
 		ID:          user.ID,
 		DisplayName: user.ID,
-		Email:       user.Email,
-		TimeZone:    tz,
+		Email:       condition.Ternary(isSelf, user.Email, ""),
 		Username:    user.ID,
-		CreatedAt:   user.CreatedAt,
-		ModifiedAt:  user.CreatedAt,
 		Photo:       avatarURL,
 	}
 }
