@@ -157,6 +157,8 @@ func (w *WakatimeHeartbeatsImporter) fetchHeartbeats(day string, baseUrl string)
 		return empty, err
 	} else if res.StatusCode == 402 {
 		return empty, nil // date outside free plan range -> return empty data, but do not throw error
+	} else if res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden {
+		return empty, ErrWakatimeAuth
 	} else if res.StatusCode >= 400 {
 		return empty, errors.New(fmt.Sprintf("got status %d from wakatime api", res.StatusCode))
 	}
@@ -182,6 +184,11 @@ func (w *WakatimeHeartbeatsImporter) fetchRange(baseUrl string) (time.Time, time
 
 	res, err := w.httpClient.Do(w.withHeaders(req))
 	if err != nil {
+		return notime, notime, err
+	}
+	defer res.Body.Close()
+
+	if _, err := raiseForStatus(res, nil); err != nil {
 		return notime, notime, err
 	}
 

@@ -1,6 +1,9 @@
 package imports
 
 import (
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -74,6 +77,29 @@ func TestMapHeartbeat_HashUnaffectedByAiFields(t *testing.T) {
 	hb2 := mapHeartbeat(&entry2, nil, nil, &models.User{ID: "user1"})
 
 	assert.Equal(t, hb1.Hash, hb2.Hash)
+}
+
+func TestFetchUserAgents_AuthError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"error": "not authorized"}`))
+	}))
+	defer srv.Close()
+
+	// must return a classified auth error right away (and not loop forever over zero total pages)
+	_, err := fetchUserAgents(srv.URL, "Bearer invalid-token")
+	assert.ErrorIs(t, err, ErrWakatimeAuth)
+}
+
+func TestFetchMachineNames_AuthError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error": "invalid credentials"}`))
+	}))
+	defer srv.Close()
+
+	_, err := fetchMachineNames(srv.URL, "Bearer invalid-token")
+	assert.ErrorIs(t, err, ErrWakatimeAuth)
 }
 
 func TestFetchUserAgents_EmptyCollectionTerminates(t *testing.T) {

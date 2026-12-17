@@ -43,7 +43,7 @@ func (w *WakatimeDumpImporter) Import(user *models.User, minFrom time.Time, maxT
 
 	url := config.WakatimeApiUrl + config.WakatimeApiDataDumpUrl // this importer only works with wakatime currently, so no point in using user's custom wakatime api url
 	req, _ := http.NewRequest(http.MethodPost, url, bytes.NewBuffer([]byte(`{ "type": "heartbeats", "email_when_finished": false }`)))
-	res, err := utils.RaiseForStatus((&http.Client{Timeout: 10 * time.Second}).Do(w.withHeaders(req)))
+	res, err := raiseForStatus((&http.Client{Timeout: 10 * time.Second}).Do(w.withHeaders(req)))
 
 	if err != nil && res != nil && res.StatusCode == http.StatusBadRequest {
 		var datadumpError wakatime.DataDumpResultErrorModel
@@ -67,7 +67,7 @@ func (w *WakatimeDumpImporter) Import(user *models.User, minFrom time.Time, maxT
 	// callbacks
 	checkDumpAvailable := func(user *models.User) (bool, *wakatime.DataDumpData, error) {
 		req, _ := http.NewRequest(http.MethodGet, url, nil)
-		res, err := utils.RaiseForStatus((&http.Client{Timeout: 10 * time.Second}).Do(w.withHeaders(req)))
+		res, err := raiseForStatus((&http.Client{Timeout: 10 * time.Second}).Do(w.withHeaders(req)))
 		if err != nil {
 			return false, nil, err
 		}

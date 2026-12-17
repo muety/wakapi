@@ -2,6 +2,7 @@ package imports
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -11,6 +12,8 @@ import (
 	wakatime "github.com/muety/wakapi/models/compat/wakatime/v1"
 	"github.com/muety/wakapi/utils"
 )
+
+var ErrWakatimeAuth = errors.New("wakatime authorization failed")
 
 // https://wakatime.com/api/v1/users/current/machine_names
 // https://pastr.de/p/v58cv0xrupp3zvyyv8o6973j
@@ -27,7 +30,7 @@ func fetchMachineNames(baseUrl, authHeader string) (map[string]*wakatime.Machine
 		}
 		req.Header.Set("Authorization", authHeader)
 
-		res, err := httpClient.Do(req)
+		res, err := raiseForStatus(httpClient.Do(req))
 		if err != nil {
 			return nil, err
 		}
@@ -65,7 +68,7 @@ func fetchUserAgents(baseUrl, authHeader string) (map[string]*wakatime.UserAgent
 		}
 		req.Header.Set("Authorization", authHeader)
 
-		res, err := httpClient.Do(req)
+		res, err := raiseForStatus(httpClient.Do(req))
 		if err != nil {
 			return nil, err
 		}
@@ -152,4 +155,13 @@ func mapHeartbeat(
 		AIPromptLength:      entry.AIPromptLength,
 		HumanLineChanges:    entry.HumanLineChanges,
 	}).Hashed()
+}
+
+// raiseForStatus behaves like utils.RaiseForStatus, but additionally classifies 401 and 403 responses as ErrWakatimeAuth
+func raiseForStatus(res *http.Response, err error) (*http.Response, error) {
+	res, err = utils.RaiseForStatus(res, err)
+	if err != nil && res != nil && (res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden) {
+		return res, fmt.Errorf("%w: %v", ErrWakatimeAuth, err)
+	}
+	return res, err
 }

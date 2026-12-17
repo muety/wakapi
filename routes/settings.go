@@ -2,6 +2,7 @@ package routes
 
 import (
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -20,6 +21,7 @@ import (
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
 	"github.com/gorilla/schema"
+	"github.com/leandro-lugaresi/hub"
 	"golang.org/x/oauth2"
 
 	conf "github.com/muety/wakapi/config"
@@ -935,6 +937,14 @@ func (h *SettingsHandler) actionImportWakatime(w http.ResponseWriter, r *http.Re
 		}
 		if importError != nil {
 			conf.Log().Error("wakatime import for user failed", "userID", user.ID, "error", importError)
+
+			// if import failed due to authorization errors, reset the user's wakatime connection (clear token) and notify them, so that they can reconnect
+			if errors.Is(importError, imports.ErrWakatimeAuth) {
+				conf.EventBus().Publish(hub.Message{
+					Name:   conf.EventWakatimeFailure,
+					Fields: map[string]interface{}{conf.FieldUser: user, conf.FieldPayload: 1},
+				})
+			}
 			return
 		}
 
