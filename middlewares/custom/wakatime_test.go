@@ -174,6 +174,44 @@ func (suite *WakatimeRelayMiddlewareTestSuite) TestServeHTTP_Success() {
 	suite.mockRoundTripper.AssertExpectations(suite.T())
 }
 
+func (suite *WakatimeRelayMiddlewareTestSuite) TestServeHTTP_OAuthUserRelaysWithBearerToken() {
+	user := &models.User{
+		ID:                  "test-user",
+		WakatimeAccessToken: "waka_tok_123",
+	}
+
+	hb := &models.Heartbeat{
+		Entity: "/tmp/test.go",
+		Type:   "file",
+		Time:   models.CustomTime(time.Now()),
+	}
+	hb.UserID = user.ID
+	hb.User = user
+
+	body, _ := json.Marshal(map[string]interface{}{
+		"entity": hb.Entity,
+		"type":   hb.Type,
+		"time":   float64(hb.Time.T().UnixNano()) / 1e9,
+	})
+
+	req, _ := http.NewRequest(http.MethodPost, "/api/heartbeats", bytes.NewBuffer(body))
+	req = suite.withUser(req, user)
+	rr := httptest.NewRecorder()
+
+	suite.mockRoundTripper.On("RoundTrip", mock.MatchedBy(func(req *http.Request) bool {
+		return req.URL.String() == "https://api.wakatime.com/api/v1/users/current/heartbeats.bulk" &&
+			req.Header.Get("Authorization") == "Bearer waka_tok_123"
+	})).Return(&http.Response{
+		StatusCode: http.StatusCreated,
+		Body:       io.NopCloser(bytes.NewBufferString("{}")),
+	}, nil).Once()
+
+	suite.sut.ServeHTTP(rr, req, func(w http.ResponseWriter, r *http.Request) {})
+
+	time.Sleep(50 * time.Millisecond)
+	suite.mockRoundTripper.AssertExpectations(suite.T())
+}
+
 func (suite *WakatimeRelayMiddlewareTestSuite) TestSend_RedirectForbidden() {
 	// Re-initialize httpClient for this test to use real Transport but our CheckRedirect
 	suite.sut.httpClient.Transport = http.DefaultTransport

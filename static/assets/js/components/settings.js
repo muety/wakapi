@@ -31,7 +31,9 @@ PetiteVue.createApp({
     confirmWakatimeImport() {
         if (confirm("Are you sure? The import can not be undone.")) {
             // weird hack to sync the "legacy importer" form field from the wakatime connection form to the (invisible) import form
-            document.getElementById('use_legacy_importer').value = document.getElementById('use_legacy_importer_tmp').checked.toString()
+            // the checkbox only exists in the legacy (api key) connection form, i.e. not for oauth-connected users
+            const legacyImporterCheckbox = document.getElementById("use_legacy_importer_tmp")
+            document.getElementById("use_legacy_importer").value = (legacyImporterCheckbox?.checked || false).toString()
             document.querySelector("#form-import-wakatime").submit();
         }
     },

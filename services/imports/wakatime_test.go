@@ -27,7 +27,7 @@ func (suite *WakatimeImporterTestSuite) SetupTest() {
 }
 
 func (suite *WakatimeImporterTestSuite) TestCheckUrl() {
-	importer := NewWakatimeImporter("test-key", false)
+	importer := NewWakatimeImporter("Basic dGVzdC1rZXk=", false)
 
 	testCases := []struct {
 		name      string
@@ -102,8 +102,8 @@ func (suite *WakatimeImporterTestSuite) TestRedirectValidation() {
 		name       string
 		httpClient *http.Client
 	}{
-		{"heartbeats importer", NewWakatimeHeartbeatImporter("test-key").httpClient},
-		{"dump importer", NewWakatimeDumpImporter("test-key").httpClient},
+		{"heartbeats importer", NewWakatimeHeartbeatImporter("Basic dGVzdC1rZXk=").httpClient},
+		{"dump importer", NewWakatimeDumpImporter("Basic dGVzdC1rZXk=").httpClient},
 	}
 
 	testCases := []struct {

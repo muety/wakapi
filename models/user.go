@@ -2,6 +2,7 @@ package models
 
 import (
 	"crypto/md5"
+	"encoding/base64"
 	"fmt"
 	"regexp"
 	"strings"
@@ -206,6 +207,16 @@ func (u *User) WakaTimeURL(fallback string) string {
 		return strings.TrimSuffix(u.WakatimeApiUrl, "/")
 	}
 	return fallback
+}
+
+func (u *User) WakaTimeAuthHeader() string {
+	if u.WakatimeApiKey != "" {
+		return fmt.Sprintf("Basic %s", base64.StdEncoding.EncodeToString([]byte(u.WakatimeApiKey)))
+	}
+	if u.WakatimeAccessToken != "" {
+		return fmt.Sprintf("Bearer %s", u.WakatimeAccessToken)
+	}
+	return ""
 }
 
 // HasActiveSubscription returns true if subscriptions are enabled on the server and the user has got one

@@ -883,7 +883,7 @@ func (h *SettingsHandler) actionImportWakatime(w http.ResponseWriter, r *http.Re
 	}
 
 	user := middlewares.GetPrincipal(r)
-	if user.WakatimeApiKey == "" {
+	if user.WakaTimeAuthHeader() == "" {
 		return actionResult{http.StatusForbidden, "", "not connected to wakatime", nil}
 	}
 
@@ -891,7 +891,7 @@ func (h *SettingsHandler) actionImportWakatime(w http.ResponseWriter, r *http.Re
 	kvKeyLastImport := fmt.Sprintf("%s_%s", conf.KeyLastImport, user.ID)
 	kvKeyLastImportSuccess := fmt.Sprintf("%s_%s", conf.KeyLastImportSuccess, user.ID)
 
-	importer := imports.NewWakatimeImporter(user.WakatimeApiKey, useLegacyImporter)
+	importer := imports.NewWakatimeImporter(user.WakaTimeAuthHeader(), useLegacyImporter)
 	if err := importer.Validate(user); err != nil {
 		return actionResult{http.StatusForbidden, "", fmt.Sprintf("Failed to import – %v", err), nil}
 	}

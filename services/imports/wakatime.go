@@ -12,12 +12,12 @@ import (
 )
 
 type WakatimeImporter struct {
-	apiKey      string
+	authHeader  string
 	forceLegacy bool
 }
 
-func NewWakatimeImporter(apiKey string, forceLegacy bool) *WakatimeImporter {
-	return &WakatimeImporter{apiKey: apiKey, forceLegacy: forceLegacy}
+func NewWakatimeImporter(authHeader string, forceLegacy bool) *WakatimeImporter {
+	return &WakatimeImporter{authHeader: authHeader, forceLegacy: forceLegacy}
 }
 
 func (w *WakatimeImporter) Import(user *models.User, minFrom time.Time, maxTo time.Time) (<-chan *models.Heartbeat, error) {
@@ -25,9 +25,9 @@ func (w *WakatimeImporter) Import(user *models.User, minFrom time.Time, maxTo ti
 		return nil, err
 	}
 	if strings.Contains(user.WakaTimeURL(config.WakatimeApiUrl), "wakatime.com") && !w.forceLegacy {
-		return NewWakatimeDumpImporter(w.apiKey).Import(user, minFrom, maxTo)
+		return NewWakatimeDumpImporter(w.authHeader).Import(user, minFrom, maxTo)
 	}
-	return NewWakatimeHeartbeatImporter(w.apiKey).Import(user, minFrom, maxTo)
+	return NewWakatimeHeartbeatImporter(w.authHeader).Import(user, minFrom, maxTo)
 }
 
 func (w *WakatimeImporter) ImportAll(user *models.User) (<-chan *models.Heartbeat, error) {
@@ -35,9 +35,9 @@ func (w *WakatimeImporter) ImportAll(user *models.User) (<-chan *models.Heartbea
 		return nil, err
 	}
 	if strings.Contains(user.WakaTimeURL(config.WakatimeApiUrl), "wakatime.com") && !w.forceLegacy {
-		return NewWakatimeDumpImporter(w.apiKey).ImportAll(user)
+		return NewWakatimeDumpImporter(w.authHeader).ImportAll(user)
 	}
-	return NewWakatimeHeartbeatImporter(w.apiKey).ImportAll(user)
+	return NewWakatimeHeartbeatImporter(w.authHeader).ImportAll(user)
 }
 
 func (w *WakatimeImporter) Validate(user *models.User) error {

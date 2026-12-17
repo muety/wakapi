@@ -2,7 +2,6 @@ package relay
 
 import (
 	"bytes"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -95,7 +94,7 @@ func (m *WakatimeRelayMiddleware) ServeHTTP(w http.ResponseWriter, r *http.Reque
 	}
 
 	user := middlewares.GetPrincipal(r)
-	if user == nil || user.WakatimeApiKey == "" {
+	if user == nil || user.WakaTimeAuthHeader() == "" {
 		return
 	}
 
@@ -130,7 +129,7 @@ func (m *WakatimeRelayMiddleware) ServeHTTP(w http.ResponseWriter, r *http.Reque
 		},
 		"X-Origin-Instance": []string{downstreamInstanceId},
 		"Authorization": []string{
-			fmt.Sprintf("Basic %s", base64.StdEncoding.EncodeToString([]byte(user.WakatimeApiKey))),
+			user.WakaTimeAuthHeader(),
 		},
 	}
 

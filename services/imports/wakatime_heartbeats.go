@@ -1,7 +1,6 @@
 package imports
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -33,14 +32,14 @@ const (
 )
 
 type WakatimeHeartbeatsImporter struct {
-	apiKey     string
+	authHeader string
 	httpClient *http.Client
 	queue      *artifex.Dispatcher
 }
 
-func NewWakatimeHeartbeatImporter(apiKey string) *WakatimeHeartbeatsImporter {
+func NewWakatimeHeartbeatImporter(authHeader string) *WakatimeHeartbeatsImporter {
 	return &WakatimeHeartbeatsImporter{
-		apiKey: apiKey,
+		authHeader: authHeader,
 		httpClient: &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			return routeutils.ValidateWakatimeUrl(req.URL.String())
 		}},
@@ -70,7 +69,7 @@ func (w *WakatimeHeartbeatsImporter) Import(user *models.User, minFrom time.Time
 		}
 
 		userAgents := map[string]*wakatime.UserAgentEntry{}
-		if data, err := fetchUserAgents(baseUrl, w.apiKey); err == nil {
+		if data, err := fetchUserAgents(baseUrl, w.authHeader); err == nil {
 			userAgents = data
 		} else if strings.Contains(baseUrl, "wakatime.com") {
 			// when importing from wakatime, resolving user agents is mandatorily required
@@ -79,7 +78,7 @@ func (w *WakatimeHeartbeatsImporter) Import(user *models.User, minFrom time.Time
 		}
 
 		machinesNames := map[string]*wakatime.MachineEntry{}
-		if data, err := fetchMachineNames(baseUrl, w.apiKey); err == nil {
+		if data, err := fetchMachineNames(baseUrl, w.authHeader); err == nil {
 			machinesNames = data
 		} else if strings.Contains(baseUrl, "wakatime.com") {
 			// when importing from wakatime, resolving machine names is mandatorily required
@@ -206,7 +205,7 @@ func (w *WakatimeHeartbeatsImporter) fetchRange(baseUrl string) (time.Time, time
 }
 
 func (w *WakatimeHeartbeatsImporter) withHeaders(req *http.Request) *http.Request {
-	req.Header.Set("Authorization", fmt.Sprintf("Basic %s", base64.StdEncoding.EncodeToString([]byte(w.apiKey))))
+	req.Header.Set("Authorization", w.authHeader)
 	return req
 }
 

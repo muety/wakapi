@@ -763,7 +763,7 @@
                     <div class="w-full md:w-1/2 mb-4 md:mb-0 inline-block">
                         <label class="font-semibold text-foreground text-lg">WakaTime</label>
                         <span class="block text-sm text-muted">
-                            Connect Wakapi with the official WakaTime via OAuth 2. You will be redirected to WakaTime's website and asked to grant Wakapi access to your account. This allows importing your coding history from, and relaying heartbeats to WakaTime, without having to copy &amp; paste an API key (<a class="link" target="_blank" href="https://github.com/muety/wakapi/issues/94" rel="noopener noreferrer">#94</a>).<br><br>
+                            Connect Wakapi with the official WakaTime via OAuth 2 to relay all heartbeats there (cloned through both services). Connecting allows importing your coding history.<br><br>
                             {{ if not .WakatimeOAuthEnabled }}
                             Please note: OAuth 2 has not been set up on this server yet. The server's administrator needs to create a WakaTime OAuth app at <a class="link" href="https://wakatime.com/apps" rel="noopener noreferrer" target="_blank">wakatime.com/apps</a> and configure its client id and secret.
                             {{ else }}
@@ -781,7 +781,8 @@
                         </div>
                         <div class="flex justify-end mt-4 items-baseline">
                             {{ if .User.WakatimeAccessToken }}
-                            <button type="submit" class="btn-danger">Disconnect</button>
+                            <button type="button" class="py-2 px-4 font-semibold rounded bg-card hover:bg-focused text-primary text-sm mr-1" @click.stop="confirmWakatimeImport">Import Data</button>
+                            <button type="submit" class="btn-danger ml-1">Disconnect</button>
                             {{ else }}
                             <button type="submit" class="btn-primary">Connect with WakaTime</button>
                             {{ end }}
@@ -807,7 +808,7 @@
                             <span class="block text-sm text-muted">
                                 You can connect Wakapi with another Wakapi instance in a way that all heartbeats sent to Wakapi are relayed. This way, you can use both services at the same time. To get started, get your API key at the other instance's account settings and paste it here.<br><br>
                                 To forward data to another Wakapi instance, use <span class="text-xs font-mono">https://&lt;your-server&gt;/api/compat/wakatime/v1</span> as a URL.<br><br>
-                                Please note: WakaTime API keys are deprecated and have become write-only, meaning they cannot be used to import data from the official WakaTime service anymore. Use the OAuth 2 integration above instead. When enabling this feature, the operators of this server will, in theory, have unlimited access to your data stored on the connected instance. If you are concerned about your privacy, please do not enable this integration.
+                                Please note that for connecting to official WakaTime, you will need the above OAuth 2 integration, see <a href="https://github.com/muety/wakapi/issues/94#issuecomment-6678247097" target="_blank">#94</a>.
                             </span>
                         </div>
                         <div class="w-full md:w-1/2">
@@ -827,11 +828,7 @@
 
                     <div class="flex justify-end mt-4">
                         {{ if not .User.WakatimeApiKey }}
-                        {{ if .User.WakatimeAccessToken }}
-                        <span class="text-sm text-muted">Currently connected via OAuth 2 - disconnect it first to connect via API key.</span>
-                        {{ else }}
                         <button type="submit" class="btn-primary">Connect</button>
-                        {{ end }}
                         {{ else }}
                         <button id="btn-import-wakatime" type="button" class="py-2 px-4 font-semibold rounded bg-card hover:bg-focused text-primary text-sm mr-1" @click.stop="confirmWakatimeImport">Import Data</button>
                         <button type="submit" class="btn-danger ml-1">Disconnect</button>

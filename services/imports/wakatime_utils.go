@@ -1,7 +1,6 @@
 package imports
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -15,7 +14,7 @@ import (
 
 // https://wakatime.com/api/v1/users/current/machine_names
 // https://pastr.de/p/v58cv0xrupp3zvyyv8o6973j
-func fetchMachineNames(baseUrl, apiKey string) (map[string]*wakatime.MachineEntry, error) {
+func fetchMachineNames(baseUrl, authHeader string) (map[string]*wakatime.MachineEntry, error) {
 	httpClient := &http.Client{Timeout: 10 * time.Second}
 
 	machines := make(map[string]*wakatime.MachineEntry)
@@ -23,7 +22,7 @@ func fetchMachineNames(baseUrl, apiKey string) (map[string]*wakatime.MachineEntr
 	for page := 1; ; page++ {
 		url := fmt.Sprintf("%s%s?page=%d", baseUrl, config.WakatimeApiMachineNamesUrl, page)
 		req, err := http.NewRequest(http.MethodGet, url, nil)
-		req.Header.Set("Authorization", fmt.Sprintf("Basic %s", base64.StdEncoding.EncodeToString([]byte(apiKey))))
+		req.Header.Set("Authorization", authHeader)
 		if err != nil {
 			return nil, err
 		}
@@ -53,7 +52,7 @@ func fetchMachineNames(baseUrl, apiKey string) (map[string]*wakatime.MachineEntr
 
 // https://wakatime.com/api/v1/users/current/user_agents
 // https://pastr.de/p/05k5do8q108k94lic4lfl3pc
-func fetchUserAgents(baseUrl, apiKey string) (map[string]*wakatime.UserAgentEntry, error) {
+func fetchUserAgents(baseUrl, authHeader string) (map[string]*wakatime.UserAgentEntry, error) {
 	httpClient := &http.Client{Timeout: 10 * time.Second}
 
 	userAgents := make(map[string]*wakatime.UserAgentEntry)
@@ -61,7 +60,7 @@ func fetchUserAgents(baseUrl, apiKey string) (map[string]*wakatime.UserAgentEntr
 	for page := 1; ; page++ {
 		url := fmt.Sprintf("%s%s?page=%d", baseUrl, config.WakatimeApiUserAgentsUrl, page)
 		req, err := http.NewRequest(http.MethodGet, url, nil)
-		req.Header.Set("Authorization", fmt.Sprintf("Basic %s", base64.StdEncoding.EncodeToString([]byte(apiKey))))
+		req.Header.Set("Authorization", authHeader)
 		if err != nil {
 			return nil, err
 		}
