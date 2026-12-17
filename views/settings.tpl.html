@@ -757,7 +757,7 @@
 
         <div v-cloak id="integrations" class="tab flex flex-col space-y-4" v-show="isActive('integrations')">
             <form action="" method="post" class="w-full lg:w-3/4">
-                <input type="hidden" name="action" value="connect_wakatime">
+                <input type="hidden" name="action" value="{{ if .User.WakatimeAccessToken }}disconnect_wakatime{{ else }}connect_wakatime{{ end }}">
 
                 <div class="flex flex-wrap md:flex-nowrap mb-8 gap-x-4">
                     <div class="w-full md:w-1/2 mb-4 md:mb-0 inline-block">
@@ -775,16 +775,15 @@
                         {{ if .WakatimeOAuthEnabled }}
                         <div class="mt-2 text-foreground">
                             {{ if .User.WakatimeAccessToken }}
+                            {{/* TODO: include an actual health check here against wakatime's api? -> would require a blocking request for every settings page view though */}}
                             <span class="font-semibold">Status:</span> <span class="text-green-500 ml-2">&#10003; Connected</span>
-                            {{ else if .User.WakatimeApiKey }}
-                            <span class="text-sm text-muted">Currently connected via API key - disconnect it first to connect via OAuth.</span>
                             {{ end }}
                         </div>
                         <div class="flex justify-end mt-4 items-baseline">
-                            {{ if not .User.WakatimeApiKey }}
-                            <button type="submit" class="btn-primary">
-                                {{ if .User.WakatimeAccessToken }}Reconnect{{ else }}Connect with WakaTime{{ end }}
-                            </button>
+                            {{ if .User.WakatimeAccessToken }}
+                            <button type="submit" class="btn-danger">Disconnect</button>
+                            {{ else }}
+                            <button type="submit" class="btn-primary">Connect with WakaTime</button>
                             {{ end }}
                         </div>
                         {{ end }}

@@ -418,6 +418,107 @@ func (suite *SettingsHandlerTestSuite) TestSettingsHandler_OauthCallback_Conflic
 	suite.UserService.AssertNotCalled(suite.T(), "SetWakatimeOAuthCredentials", mock.Anything, mock.Anything, mock.Anything)
 }
 
+func (suite *SettingsHandlerTestSuite) TestSettingsHandler_OauthDisconnect_NotConfigured() {
+	user := &models.User{ID: "test_user", WakatimeAccessToken: testWakatimeOauthAccessToken}
+	r := newWakatimeOauthRequest(user, http.MethodPost, "/settings")
+	w := httptest.NewRecorder()
+
+	result := suite.Sut.actionDisconnectWakatime(w, r)
+
+	suite.Equal(http.StatusForbidden, result.code)
+	suite.UserService.AssertNotCalled(suite.T(), "SetWakatimeOAuthCredentials", mock.Anything, mock.Anything, mock.Anything)
+}
+
+func (suite *SettingsHandlerTestSuite) TestSettingsHandler_OauthDisconnect_NotConnected() {
+	suite.setupWakatimeOauth()
+	user := &models.User{ID: "test_user"}
+	r := newWakatimeOauthRequest(user, http.MethodPost, "/settings")
+	w := httptest.NewRecorder()
+
+	result := suite.Sut.actionDisconnectWakatime(w, r)
+
+	suite.Equal(http.StatusBadRequest, result.code)
+	suite.UserService.AssertNotCalled(suite.T(), "SetWakatimeOAuthCredentials", mock.Anything, mock.Anything, mock.Anything)
+}
+
+func (suite *SettingsHandlerTestSuite) TestSettingsHandler_OauthDisconnect_Success() {
+	suite.setupWakatimeOauth()
+
+	revokeForm := make(chan url.Values, 1)
+	restore := suite.mockWakatimeOauthRevokeEndpoint(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		revokeForm <- r.PostForm
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer restore()
+
+	user := &models.User{ID: "test_user", WakatimeAccessToken: testWakatimeOauthAccessToken, WakatimeRefreshToken: testWakatimeOauthRefreshToken}
+	suite.UserService.On("SetWakatimeOAuthCredentials", user, "", "").Return(user, nil).Once()
+
+	result := suite.Sut.actionDisconnectWakatime(httptest.NewRecorder(), newWakatimeOauthRequest(user, http.MethodPost, "/settings"))
+
+	suite.Equal(http.StatusOK, result.code)
+	suite.Equal("Successfully disconnected your WakaTime account", result.success)
+	suite.UserService.AssertCalled(suite.T(), "SetWakatimeOAuthCredentials", user, "", "")
+	suite.UserService.AssertNumberOfCalls(suite.T(), "SetWakatimeOAuthCredentials", 1)
+
+	// the revocation endpoint must have been called with the expected OAuth 2.0 parameters
+	form := <-revokeForm
+	suite.Equal(testWakatimeOauthClientId, form.Get("client_id"))
+	suite.Equal(testWakatimeOauthClientSecret, form.Get("client_secret"))
+	suite.Equal(testWakatimeOauthAccessToken, form.Get("token"))
+}
+
+func (suite *SettingsHandlerTestSuite) TestSettingsHandler_OauthDisconnect_RevocationFailure() {
+	suite.setupWakatimeOauth()
+	restore := suite.mockWakatimeOauthRevokeEndpoint(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer restore()
+
+	user := &models.User{ID: "test_user", WakatimeAccessToken: testWakatimeOauthAccessToken}
+
+	result := suite.Sut.actionDisconnectWakatime(httptest.NewRecorder(), newWakatimeOauthRequest(user, http.MethodPost, "/settings"))
+
+	suite.Equal(http.StatusInternalServerError, result.code)
+	suite.Contains(result.error, "failed to revoke")
+	suite.UserService.AssertNotCalled(suite.T(), "SetWakatimeOAuthCredentials", mock.Anything, mock.Anything, mock.Anything)
+}
+
+func (suite *SettingsHandlerTestSuite) TestSettingsHandler_OauthDisconnect_PurgesOnBadRequest() {
+	suite.testPurgesOnRevokeRejection(http.StatusBadRequest)
+}
+
+func (suite *SettingsHandlerTestSuite) TestSettingsHandler_OauthDisconnect_PurgesOnUnauthorized() {
+	suite.testPurgesOnRevokeRejection(http.StatusUnauthorized)
+}
+
+func (suite *SettingsHandlerTestSuite) TestSettingsHandler_OauthDisconnect_PurgesOnForbidden() {
+	suite.testPurgesOnRevokeRejection(http.StatusForbidden)
+}
+
+// if wakatime rejects the revocation with a 4xx client error (400, 401, 403), the token is considered dead on
+// their end and the local tokens should be purged, rather than leaving the user stuck with a defunct connection
+func (suite *SettingsHandlerTestSuite) testPurgesOnRevokeRejection(status int) {
+	suite.setupWakatimeOauth()
+	restore := suite.mockWakatimeOauthRevokeEndpoint(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(status)
+	}))
+	defer restore()
+
+	user := &models.User{ID: "test_user", WakatimeAccessToken: testWakatimeOauthAccessToken}
+	suite.UserService.On("SetWakatimeOAuthCredentials", user, "", "").Return(user, nil).Once()
+
+	result := suite.Sut.actionDisconnectWakatime(httptest.NewRecorder(), newWakatimeOauthRequest(user, http.MethodPost, "/settings"))
+
+	suite.Equal(http.StatusOK, result.code)
+	suite.Equal("Successfully disconnected your WakaTime account", result.success)
+	suite.UserService.AssertNumberOfCalls(suite.T(), "SetWakatimeOAuthCredentials", 1)
+}
+
 // sets the app config's WakaTime OAuth client credentials and (re)initializes the cookie-based session store
 func (suite *SettingsHandlerTestSuite) setupWakatimeOauth() {
 	suite.Cfg.Security.CookieKeyBytes = securecookie.GenerateRandomKey(128)
@@ -434,6 +535,17 @@ func (suite *SettingsHandlerTestSuite) mockWakatimeOauthTokenEndpoint(handler ht
 	config.WakatimeOAuthTokenUrl = srv.URL
 	return func() {
 		config.WakatimeOAuthTokenUrl = oldTokenUrl
+		srv.Close()
+	}
+}
+
+// points WakaTime's revocation endpoint to a throwaway test server and returns a function restoring the original endpoint
+func (suite *SettingsHandlerTestSuite) mockWakatimeOauthRevokeEndpoint(handler http.HandlerFunc) (restore func()) {
+	srv := httptest.NewServer(handler)
+	oldRevokeUrl := config.WakatimeOAuthRevokeUrl
+	config.WakatimeOAuthRevokeUrl = srv.URL
+	return func() {
+		config.WakatimeOAuthRevokeUrl = oldRevokeUrl
 		srv.Close()
 	}
 }

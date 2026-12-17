@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"slices"
 	"sort"
 	"strconv"
@@ -273,8 +274,7 @@ func (h *SettingsHandler) GetWakatimeOauthCallback(w http.ResponseWriter, r *htt
 		return
 	}
 
-	slog.Info("connected user to WakaTime via OAuth 2", "userID", user.ID)
-
+	slog.Info("connected user to wakatime via oauth 2", "userID", user.ID)
 	routeutils.SetSuccess(r, w, "Successfully connected your WakaTime account")
 	http.Redirect(w, r, h.config.Server.BasePath+"/settings", http.StatusFound)
 }
@@ -309,6 +309,8 @@ func (h *SettingsHandler) dispatchAction(action string) action {
 		return h.actionSetWakatimeApiKey
 	case "connect_wakatime":
 		return h.actionConnectWakatime
+	case "disconnect_wakatime":
+		return h.actionDisconnectWakatime
 	case "import_wakatime":
 		return h.actionImportWakatime
 	case "regenerate_summaries":
@@ -803,6 +805,72 @@ func (h *SettingsHandler) actionConnectWakatime(w http.ResponseWriter, r *http.R
 	state := routeutils.SetNewWakatimeOauthState(r, w)
 	http.Redirect(w, r, oauthConfig.AuthCodeURL(state), http.StatusFound)
 	return actionResult{-1, "", "", nil} // action responded itself
+}
+
+func (h *SettingsHandler) actionDisconnectWakatime(w http.ResponseWriter, r *http.Request) actionResult {
+	if h.config.IsDev() {
+		loadTemplates()
+	}
+
+	oauthConfig := h.getWakatimeOauthConfig()
+	if oauthConfig == nil {
+		return actionResult{http.StatusForbidden, "", "WakaTime OAuth is not configured on this server", nil}
+	}
+
+	user := middlewares.GetPrincipal(r)
+	if user.WakatimeAccessToken == "" {
+		return actionResult{http.StatusBadRequest, "", "not connected to WakaTime via OAuth", nil}
+	}
+
+	// revoke the token pair at WakaTime's end before clearing it locally, so failing revocation can simply be retried and doesn't leave behind an orphaned, still-active token
+	if err := h.revokeWakatimeToken(user.WakatimeAccessToken); err != nil {
+		conf.Log().Request(r).Error("failed to revoke wakatime oauth token", "userID", user.ID, "error", err)
+		return actionResult{http.StatusInternalServerError, "", "failed to revoke WakaTime token - please try again later", nil}
+	}
+
+	if _, err := h.userSrvc.SetWakatimeOAuthCredentials(user, "", ""); err != nil {
+		conf.Log().Request(r).Error("failed to clear wakatime oauth credentials", "userID", user.ID, "error", err)
+		return actionResult{http.StatusInternalServerError, "", conf.ErrInternalServerError, nil}
+	}
+
+	slog.Info("disconnected user from wakatime via oauth 2", "userID", user.ID)
+	return actionResult{http.StatusOK, "Successfully disconnected your WakaTime account", "", nil}
+}
+
+func (h *SettingsHandler) revokeWakatimeToken(token string) error {
+	form := url.Values{
+		"client_id":     {h.config.App.WakatimeClientId},
+		"client_secret": {h.config.App.WakatimeClientSecret},
+		"token":         {token}, // revoking either the access or the refresh token invalidates both
+	}
+
+	request, err := http.NewRequest(
+		http.MethodPost,
+		conf.WakatimeOAuthRevokeUrl,
+		strings.NewReader(form.Encode()),
+	)
+	if err != nil {
+		return err
+	}
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	res, err := h.httpClient.Do(request)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+
+	// wakatime says it will respond with 200 even if the token is already revoked or expired, making this idempotent
+	if res.StatusCode >= 200 && res.StatusCode < 300 {
+		return nil
+	}
+	// but even if they return 403 or 401, still keep going and clear local connection state, because otherwise users would be stuck with invalid token forever
+	if res.StatusCode == http.StatusBadRequest || res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden {
+		conf.Log().Warn("wakatime rejected token revocation, considering token revoked", "status", res.StatusCode)
+		return nil
+	}
+
+	return fmt.Errorf("wakatime token revocation failed with status %d", res.StatusCode) // any other non-2xx status is treated as a temporary failure, so user can retry revoking later
 }
 
 func (h *SettingsHandler) actionImportWakatime(w http.ResponseWriter, r *http.Request) actionResult {

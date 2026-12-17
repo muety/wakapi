@@ -81,8 +81,9 @@ const (
 var (
 	// https://wakatime.com/developers/#authentication
 	// little hack: these are vars instead of consts so we can override them in tests
-	WakatimeOAuthAuthUrl  = "https://wakatime.com/oauth/authorize"
-	WakatimeOAuthTokenUrl = "https://wakatime.com/oauth/token"
+	WakatimeOAuthAuthUrl   = "https://wakatime.com/oauth/authorize"
+	WakatimeOAuthTokenUrl  = "https://wakatime.com/oauth/token"
+	WakatimeOAuthRevokeUrl = "https://wakatime.com/oauth/revoke"
 )
 
 var WakatimeOAuthScopes = []string{"read_heartbeats", "write_heartbeats"}
