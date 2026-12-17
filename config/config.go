@@ -86,7 +86,11 @@ var (
 	WakatimeOAuthRevokeUrl = "https://wakatime.com/oauth/revoke"
 )
 
-var WakatimeOAuthScopes = []string{"read_heartbeats", "write_heartbeats"}
+// Scopes requested by Wakapi when connecting to WakaTime via OAuth 2 (see https://wakatime.com/developers/#authentication).
+// read_heartbeats is required for importing data from WakaTime (data dumps and heartbeats endpoints),
+// read_stats for resolving user agents and machine names while importing,
+// write_heartbeats for relaying heartbeats to WakaTime and email for identifying the connected account
+var WakatimeOAuthScopes = []string{"read_heartbeats", "read_stats", "write_heartbeats", "email"}
 
 const (
 	MailProviderSmtp = "smtp"
