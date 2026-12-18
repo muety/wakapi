@@ -1,6 +1,7 @@
 package models
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -93,6 +94,49 @@ func TestCustomTime_Scan(t *testing.T) {
 	assert.NoError(t, err)
 	assert.False(t, ctNil.Valid())
 	assert.True(t, ctNil.T().IsZero())
+}
+
+func TestCustomTime_UnmarshalJSON(t *testing.T) {
+	// epoch float format (e.g. used within wakatime heartbeat payloads)
+	var ct1 CustomTime
+	err := ct1.UnmarshalJSON([]byte(`1619335137.3324468`))
+	assert.NoError(t, err)
+	assert.Equal(t, int64(1619335137), ct1.T().Unix())
+
+	// epoch float format without fraction part
+	var ct2 CustomTime
+	err = ct2.UnmarshalJSON([]byte(`1619335137`))
+	assert.NoError(t, err)
+	assert.Equal(t, int64(1619335137), ct2.T().Unix())
+
+	// RFC3339 format (e.g. returned by wakatime's official api responses)
+	var ct3 CustomTime
+	err = ct3.UnmarshalJSON([]byte(`"2018-09-27T23:24:08Z"`))
+	assert.NoError(t, err)
+	assert.Equal(t, "2018-09-27T23:24:08Z", ct3.T().Format(time.RFC3339))
+
+	// RFC3339Nano format
+	var ct4 CustomTime
+	err = ct4.UnmarshalJSON([]byte(`"2026-12-18T10:38:00.123456Z"`))
+	assert.NoError(t, err)
+	assert.Equal(t, "2026-12-18T10:38:00.123456Z", ct4.T().Format(time.RFC3339Nano))
+
+	// invalid input (neither epoch float nor RFC3339)
+	var ct5 CustomTime
+	err = ct5.UnmarshalJSON([]byte(`"2018-09-27"`))
+	assert.Error(t, err)
+}
+
+func TestCustomTime_UnmarshalJSON_WithinStruct(t *testing.T) {
+	// mimics decoding an api response like v1.UserViewModel
+	var payload struct {
+		LastHeartbeatAt CustomTime `json:"last_heartbeat_at"`
+		CreatedAt       CustomTime `json:"created_at"`
+	}
+	err := json.Unmarshal([]byte(`{ "last_heartbeat_at": "2026-12-17T21:51:05Z", "created_at": 1619335137.3324468 }`), &payload)
+	assert.NoError(t, err)
+	assert.Equal(t, "2026-12-17T21:51:05Z", payload.LastHeartbeatAt.T().Format(time.RFC3339))
+	assert.Equal(t, int64(1619335137), payload.CreatedAt.T().Unix())
 }
 
 func TestResolveDbDialect(t *testing.T) {

@@ -72,7 +72,13 @@ func (j *CustomTime) UnmarshalJSON(b []byte) error {
 	s := strings.Trim(string(b), "\"")
 	ts, err := strconv.ParseFloat(s, 64)
 	if err != nil {
-		return err
+		// fall back to RFC3339 (e.g. "2018-09-27T23:24:08Z"), as used by WakaTime's official API responses
+		t, parseErr := time.Parse(time.RFC3339, s)
+		if parseErr != nil {
+			return fmt.Errorf("failed to unmarshal custom time: %w", err) // return original error, indicating the float format
+		}
+		*j = CustomTime(t)
+		return nil
 	}
 	t := time.Unix(0, int64(ts*1e9)) // ms to ns
 	*j = CustomTime(t)
