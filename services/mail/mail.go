@@ -111,7 +111,7 @@ func (m *MailService) SendImportNotification(recipient *models.User, duration ti
 
 func (m *MailService) SendReport(recipient *models.User, report *models.Report) error {
 	tpl, err := m.getReportTemplate(ReportTplData{
-		PublicUrl: m.config.Server.PublicUrl,
+		PublicUrl: m.config.Server.GetPublicUrl(),
 		Report:    report,
 	})
 	if err != nil {

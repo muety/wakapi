@@ -1,9 +1,6 @@
 package helpers
 
 import (
-	"net/url"
-	"strings"
-
 	"github.com/muety/wakapi/config"
 )
 
@@ -13,11 +10,6 @@ func PublicHostname(fallback string) string {
 	cfg := config.Get()
 	if cfg.Server.PublicNetUrl != nil && cfg.Server.PublicNetUrl.Hostname() != "" {
 		return cfg.Server.PublicNetUrl.Hostname()
-	}
-	if publicUrl := strings.TrimSpace(cfg.Server.GetPublicUrl()); publicUrl != "" {
-		if parsed, err := url.Parse(publicUrl); err == nil && parsed.Hostname() != "" {
-			return parsed.Hostname()
-		}
 	}
 	return fallback
 }
