@@ -2,6 +2,7 @@ package routes
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -22,6 +23,7 @@ import (
 	"github.com/go-webauthn/webauthn/webauthn"
 	"github.com/gorilla/schema"
 	"github.com/leandro-lugaresi/hub"
+	v1 "github.com/muety/wakapi/models/compat/wakatime/v1"
 	"golang.org/x/oauth2"
 
 	conf "github.com/muety/wakapi/config"
@@ -313,6 +315,8 @@ func (h *SettingsHandler) dispatchAction(action string) action {
 		return h.actionConnectWakatime
 	case "disconnect_wakatime":
 		return h.actionDisconnectWakatime
+	case "check_wakatime":
+		return h.actionCheckWakatime
 	case "import_wakatime":
 		return h.actionImportWakatime
 	case "regenerate_summaries":
@@ -837,6 +841,60 @@ func (h *SettingsHandler) actionDisconnectWakatime(w http.ResponseWriter, r *htt
 
 	slog.Info("disconnected user from wakatime via oauth 2", "userID", user.ID)
 	return actionResult{http.StatusOK, "Successfully disconnected your WakaTime account", "", nil}
+}
+
+func (h *SettingsHandler) actionCheckWakatime(w http.ResponseWriter, r *http.Request) actionResult {
+	if h.config.IsDev() {
+		loadTemplates()
+	}
+
+	user := middlewares.GetPrincipal(r)
+	if user.WakatimeAccessToken == "" {
+		return actionResult{http.StatusBadRequest, "", "not connected to WakaTime via OAuth", nil}
+	}
+
+	request, err := http.NewRequest(
+		http.MethodGet,
+		conf.WakatimeApiUrl+conf.WakatimeApiUserUrl,
+		nil,
+	)
+	if err != nil {
+		conf.Log().Request(r).Error("failed to create wakatime user request", "userID", user.ID, "error", err)
+		return actionResult{http.StatusInternalServerError, "", "WakaTime connection failed due to unknown error", nil}
+	}
+	request.Header.Set("Authorization", fmt.Sprintf("Bearer %s", user.WakatimeAccessToken))
+
+	res, err := h.httpClient.Do(request)
+	if err != nil {
+		conf.Log().Request(r).Error("failed to check wakatime connection", "userID", user.ID, "error", err)
+		return actionResult{http.StatusInternalServerError, "", "WakaTime connection failed due to unknown error", nil}
+	}
+	defer res.Body.Close()
+
+	if res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden {
+		// the token seems to be outdated, so clear it to let the user reconnect via the regular connect flow
+		if _, err := h.userSrvc.SetWakatimeOAuthCredentials(user, "", ""); err != nil {
+			conf.Log().Request(r).Error("failed to clear wakatime oauth credentials", "userID", user.ID, "error", err)
+			return actionResult{http.StatusInternalServerError, "", conf.ErrInternalServerError, nil}
+		}
+		slog.Info("cleared outdated wakatime oauth credentials", "userID", user.ID)
+		return actionResult{res.StatusCode, "", "WakaTime connection failed, perhaps token was outdated. Please reconnect.", nil}
+	}
+
+	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		conf.Log().Request(r).Error("wakatime connection check failed with unexpected status", "userID", user.ID, "status", res.StatusCode)
+		return actionResult{res.StatusCode, "", "WakaTime connection failed due to unknown error", nil}
+	}
+
+	// https://wakatime.com/developers#users
+	var wakatimeUser v1.UserViewModel
+	if err := json.NewDecoder(res.Body).Decode(&wakatimeUser); err != nil {
+		conf.Log().Request(r).Error("failed to parse wakatime user response", "userID", user.ID, "error", err)
+		return actionResult{http.StatusInternalServerError, "", "WakaTime connection failed due to unknown error", nil}
+	}
+
+	email := condition.Ternary(wakatimeUser.Data.Email != "", wakatimeUser.Data.Email, user.ID)
+	return actionResult{http.StatusOK, fmt.Sprintf("Connection successful, authenticated against WakaTime as %s.", email), "", nil}
 }
 
 func (h *SettingsHandler) revokeWakatimeToken(token string) error {

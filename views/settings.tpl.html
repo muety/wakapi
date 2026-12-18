@@ -757,8 +757,6 @@
 
         <div v-cloak id="integrations" class="tab flex flex-col space-y-4" v-show="isActive('integrations')">
             <form action="" method="post" class="w-full lg:w-3/4">
-                <input type="hidden" name="action" value="{{ if .User.WakatimeAccessToken }}disconnect_wakatime{{ else }}connect_wakatime{{ end }}">
-
                 <div class="flex flex-wrap md:flex-nowrap mb-8 gap-x-4">
                     <div class="w-full md:w-1/2 mb-4 md:mb-0 inline-block">
                         <label class="font-semibold text-foreground text-lg">WakaTime</label>
@@ -771,7 +769,7 @@
                             {{ end }}
                         </span>
                     </div>
-                    <div class="w-full md:w-1/2 grid gap-2 grid-cols-2 items-baseline">
+                    <div class="w-full flex justify-between md:w-1/2 gap-2 items-baseline">
                         {{ if .WakatimeOAuthEnabled }}
                         <div class="mt-2 text-foreground">
                             {{ if .User.WakatimeAccessToken }}
@@ -779,12 +777,13 @@
                             <span class="font-semibold">Status:</span> <span class="text-green-500 ml-2">&#10003; Connected</span>
                             {{ end }}
                         </div>
-                        <div class="flex justify-end mt-4 items-baseline">
+                        <div class="flex justify-end mt-4 items-baseline gap-2">
                             {{ if .User.WakatimeAccessToken }}
-                            <button type="button" class="py-2 px-4 font-semibold rounded bg-card hover:bg-focused text-primary text-sm mr-1" @click.stop="confirmWakatimeImport">Import Data</button>
-                            <button type="submit" class="btn-danger ml-1">Disconnect</button>
+                            <button type="submit" class="btn-default" title="Re-check connection status" name="action" value="check_wakatime">&#x2B6E;</button>
+                            <button type="button" class="py-2 px-4 font-semibold rounded bg-card hover:bg-focused text-primary text-sm" @click.stop="confirmWakatimeImport">Import Data</button>
+                            <button type="submit" class="btn-danger" name="action" value="disconnect_wakatime">Disconnect</button>
                             {{ else }}
-                            <button type="submit" class="btn-primary">Connect with WakaTime</button>
+                            <button type="submit" class="btn-primary" name="action" value="connect_wakatime">Connect with WakaTime</button>
                             {{ end }}
                         </div>
                         {{ end }}
