@@ -110,7 +110,7 @@ Scope: live HTTP ingestion, core normalization logic, anchor lookup/cache, durat
 ### 3.1 Models
 
 - Add `UnassignedAIAgentSessionEntity`, `IsAIHeartbeat()`, `IsNormalizedAIHeartbeat()` (or equivalent helper), and `IsExcludedFromDurations()` (with the `#999` comment above).
-- Add a pure, side-effect-free normalization helper (in `models` or a small dependency-free package shared with migrations), operating on a slice of heartbeats plus seed anchors. Keep it slice-based rather than channel/generator-based: callers already bound work by request batch or bounded chunks, so a slice keeps ordering, change detection, and testing simple without goroutine/channel lifecycle overhead.
+- Add a pure, side-effect-free normalization helper in the service layer (`services/heartbeat.go`), operating on a slice of heartbeats plus seed anchors. Keep it slice-based rather than channel/generator-based: callers already bound work by request batch or bounded chunks, so a slice keeps ordering, change detection, and testing simple without goroutine/channel lifecycle overhead.
   - Input: heartbeats (mutated or copied), seed anchors keyed by `(userID, project)`, and timeout per user.
   - Sorts/treats heartbeats deterministically in chronological order with file-before-AI tie-breaking for equal timestamps.
   - Applies §2.2 to every AI heartbeat and updates the anchor map with each file/normalized-AI heartbeat.
@@ -120,15 +120,14 @@ Scope: live HTTP ingestion, core normalization logic, anchor lookup/cache, durat
 
 ### 3.2 Repository
 
-- Add a dedicated repository method, e.g.:
+- Add a generic repository method (anchor-specific query logic stays in `HeartbeatService`), e.g.:
   ```go
-  func (r *HeartbeatRepository) GetLatestAnchor(userID, project string, from, to time.Time) (*models.Heartbeat, error)
+  func (r *HeartbeatRepository) GetLatestByUserWithin(userID string, filterMap map[string][]string, from, to time.Time) (*models.Heartbeat, error)
   ```
-  - Inclusive bounds `time >= from AND time <= to` (or document half-open choice consistently).
-  - Explicit `project = ?` predicate (important: GORM struct queries omit empty strings, so empty projects must be matched with raw SQL conditions).
-  - Anchor predicate: `type = 'file' OR (type = 'app' AND LOWER(COALESCE(category, '')) = 'ai coding' AND entity = ?)`.
+  - Inclusive bounds `time >= from AND time <= to` (zero bounds unbounded); exact filter matching including empty project via `IN (?)`.
   - Order by `time DESC, id DESC LIMIT 1`.
   - Expose through `repositories.IHeartbeatRepository` and regenerate mocks.
+  - `HeartbeatService` resolves an anchor by querying the latest file heartbeat and the latest normalized AI heartbeat (type `app`, entity constant) with this method and picking the newer one (file preferred on ties).
 - Remove `StreamWithinExcludingHeartbeats` if no longer used; update repository tests and interface/mocks.
 
 ### 3.3 Live path in `HeartbeatService`
@@ -143,7 +142,7 @@ Scope: live HTTP ingestion, core normalization logic, anchor lookup/cache, durat
   - Skip heartbeats with WakaTime import origin (`Origin == "wakatime"`) in Phase 1; imports are handled explicitly in Phase 2 because their stream arrives in arbitrary day order. (Use a shared origin constant without creating an import cycle.)
   - For each AI heartbeat, use the running cache:
     - Valid hit: `anchor.Time <= hb.Time` and `hb.Time - anchor.Time <= timeout` → apply metadata without querying the DB.
-    - Miss, cached anchor newer than `hb.Time` (out-of-order/replay), or cached anchor older than timeout → query `GetLatestAnchor` for `[hb.Time - timeout, hb.Time]`. Update the cache with the result only if it is newer than the cached anchor; on empty result set/refresh the short-TTL negative entry as appropriate. Never overwrite a newer cached anchor with an older query result.
+    - Miss, cached anchor newer than `hb.Time` (out-of-order/replay), or cached anchor older than timeout → query `GetLatestByUserWithin` for `[hb.Time - timeout, hb.Time]`. Update the cache with the result only if it is newer than the cached anchor; on empty result set/refresh the short-TTL negative entry as appropriate. Never overwrite a newer cached anchor with an older query result.
   - Process an incoming batch in chronological order (using a temporary local anchor map seeded from the cache/DB) so earlier file or resolved-AI heartbeats in the same batch can anchor later AI heartbeats. After successful persistence, merge the batch's resulting anchors into the running cache (only if newer). On insert failure, do not commit cache updates or publish events.
   - Timeout comes from `hb.User.HeartbeatsTimeout()` (fall back safely to the default timeout if `User` is nil in tests/direct callers).
 - Ensure insertion-time cache updates (`updateEntityUserCacheByHeartbeat`) and `EventHeartbeatCreate` consumers see the already-normalized entity/language/branch.
@@ -159,7 +158,7 @@ Scope: live HTTP ingestion, core normalization logic, anchor lookup/cache, durat
 Keep tests minimal — cover the core behavior, not every edge case.
 
 - Pure helper: entity stamped; empty language/branch filled from preceding anchor within timeout (including chaining through normalized AI heartbeats); non-empty values preserved; future anchors ignored; `Hash` unchanged.
-- Repository: anchor lookup respects type/bounds/project match.
+- Repository: generic latest-heartbeat lookup respects filters/bounds.
 - Live service: cache miss/hit and in-batch anchor chaining; WakaTime-origin heartbeats skipped in Phase 1.
 - Duration: normalized AI heartbeats count/bridge gaps; legacy session-ID rows remain excluded.
 
@@ -247,7 +246,8 @@ Purpose: normalize pre-existing legacy `(app, ai coding)` rows (session-ID entit
 
 | Area | Files |
 |---|---|
-| Constants, helpers, pure normalization | `models/heartbeat.go` (or new `models/heartbeat_ai.go`) |
+| Constants/helpers | `models/heartbeat.go` |
+| Pure normalization helper | `services/heartbeat.go` |
 | Anchor query + batch column update | `repositories/heartbeat.go`, `repositories/repositories.go`, mocks |
 | Live normalization, anchor cache, batch normalizer, cache invalidation | `services/heartbeat.go`, `services/services.go`, mocks |
 | Duration inclusion and merge comment | `services/duration.go` |

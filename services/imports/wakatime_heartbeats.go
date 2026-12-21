@@ -22,7 +22,7 @@ import (
 	"go.uber.org/atomic"
 )
 
-const OriginWakatime = "wakatime"
+const OriginWakatime = models.HeartbeatOriginWakatime
 const (
 	// wakatime api permits a max. rate of 10 req / sec
 	// https://github.com/wakatime/wakatime/issues/261

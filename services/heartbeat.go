@@ -2,6 +2,9 @@ package services
 
 import (
 	"fmt"
+	"log/slog"
+	"maps"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -15,10 +18,35 @@ import (
 	"github.com/muety/wakapi/models"
 )
 
+const (
+	aiAnchorCacheTTl         = 24 * time.Hour
+	aiAnchorCacheNegativeTtl = time.Minute
+)
+
+// AIAnchor is the last seen file (or already normalized AI) heartbeat metadata for a project.
+// AI heartbeats inherit language/branch from it via forward-fill within the heartbeat timeout.
+// See https://github.com/muety/wakapi/issues/999.
+type AIAnchor struct {
+	Time     time.Time
+	Language string
+	Branch   string
+}
+
+type AIAnchorKey struct {
+	UserID  string
+	Project string
+}
+
+type aiAnchorCacheValue struct {
+	Anchor AIAnchor
+	Found  bool // for "negative" / "no match" query caching
+}
+
 type HeartbeatService struct {
 	config              *config.Config
 	cache               *ttlcache.Cache[string, any]
 	countCache          *ttlcache.Cache[string, int64] // deliberately separate from cache, so count increments don't contend with the heartbeat cache's cacheLock
+	anchorCache         *ttlcache.Cache[AIAnchorKey, aiAnchorCacheValue]
 	eventBus            *hub.Hub
 	repository          repositories.IHeartbeatRepository
 	languageMappingSrvc ILanguageMappingService
@@ -39,10 +67,17 @@ func NewHeartbeatService(heartbeatRepo repositories.IHeartbeatRepository, langua
 	)
 	go countCache.Start()
 
+	anchorCache := ttlcache.New[AIAnchorKey, aiAnchorCacheValue](
+		ttlcache.WithTTL[AIAnchorKey, aiAnchorCacheValue](aiAnchorCacheTTl),
+		ttlcache.WithDisableTouchOnHit[AIAnchorKey, aiAnchorCacheValue](),
+	)
+	go anchorCache.Start()
+
 	srv := &HeartbeatService{
 		config:              config.Get(),
 		cache:               c,
 		countCache:          countCache,
+		anchorCache:         anchorCache,
 		eventBus:            config.EventBus(),
 		repository:          heartbeatRepo,
 		languageMappingSrvc: languageMappingService,
@@ -76,8 +111,14 @@ func (srv *HeartbeatService) incrementCount(key string, delta int64) {
 }
 
 func (srv *HeartbeatService) Insert(heartbeat *models.Heartbeat) error {
-	go srv.updateEntityUserCacheByHeartbeat(heartbeat)
-	return srv.repository.InsertBatch([]*models.Heartbeat{heartbeat})
+	heartbeats, anchors := srv.normalizeAIHeartbeats([]*models.Heartbeat{heartbeat})
+	hb := heartbeats[0]
+	go srv.updateEntityUserCacheByHeartbeat(hb)
+	err := srv.repository.InsertBatch([]*models.Heartbeat{hb})
+	if err == nil {
+		srv.cacheAIAnchors(anchors)
+	}
+	return err
 }
 
 func (srv *HeartbeatService) InsertBatch(heartbeats []*models.Heartbeat) error {
@@ -95,12 +136,17 @@ func (srv *HeartbeatService) InsertBatch(heartbeats []*models.Heartbeat) error {
 			filteredHeartbeats = append(filteredHeartbeats, hb)
 			hashes.Add(hb.Hash)
 		}
+	}
+
+	normalizedHeartbeats, anchors := srv.normalizeAIHeartbeats(filteredHeartbeats)
+	for _, hb := range normalizedHeartbeats {
 		go srv.updateEntityUserCacheByHeartbeat(hb)
 	}
 
-	err := srv.repository.InsertBatch(filteredHeartbeats)
+	err := srv.repository.InsertBatch(normalizedHeartbeats)
 	if err == nil {
-		go srv.notifyBatch(filteredHeartbeats)
+		srv.cacheAIAnchors(anchors)
+		go srv.notifyBatch(normalizedHeartbeats)
 	}
 	return err
 }
@@ -178,12 +224,6 @@ func (srv *HeartbeatService) StreamAllWithin(from, to time.Time, user *models.Us
 
 func (srv *HeartbeatService) StreamAllWithinRaw(from, to time.Time, user *models.User) (chan *models.Heartbeat, error) {
 	return srv.repository.StreamWithin(from, to, user) // no augmentation
-}
-
-// StreamAllWithinExcludingHeartbeats streams heartbeats within the given interval without augmenting them,
-// excluding heartbeats matching any of the given exclusions (see models.ExcludeFromDurations).
-func (srv *HeartbeatService) StreamAllWithinExcludingHeartbeats(from, to time.Time, user *models.User, exclusions []models.HeartbeatExclusionFilter) (chan *models.Heartbeat, error) {
-	return srv.repository.StreamWithinExcludingHeartbeats(from, to, user, exclusions) // no augmentation
 }
 
 func (srv *HeartbeatService) GetAllWithinByFilters(from, to time.Time, user *models.User, filters *models.Filters) ([]*models.Heartbeat, error) {
@@ -447,6 +487,7 @@ func (srv *HeartbeatService) notifyBatch(heartbeats []*models.Heartbeat) {
 func (srv *HeartbeatService) flushCaches() {
 	srv.cache.DeleteAll()
 	srv.countCache.DeleteAll()
+	srv.anchorCache.DeleteAll()
 }
 
 func (srv *HeartbeatService) countByUserCacheKey(userId string) string {
@@ -503,6 +544,222 @@ func (srv *HeartbeatService) refreshLatestCacheEntry(key string, newHeartbeat *m
 	if latest, ok := item.Value().(*models.Heartbeat); ok && (latest == nil || newHeartbeat.Time.T().After(latest.Time.T())) {
 		srv.cache.Set(key, cloneHeartbeat(newHeartbeat), ttlcache.DefaultTTL)
 	}
+}
+
+// normalizeAIHeartbeats returns a copy of heartbeats in input order with (app, ai coding) heartbeats normalized
+// (constant entity value stamped, empty language / branch forward-filled from the latest anchor within timeout) and the anchors to cache once the heartbeats have been persisted
+func (srv *HeartbeatService) normalizeAIHeartbeats(heartbeats []*models.Heartbeat) ([]*models.Heartbeat, map[AIAnchorKey]AIAnchor) {
+	result := make([]*models.Heartbeat, len(heartbeats))
+	copy(result, heartbeats)
+
+	byUser := make(map[string][]int) // user -> heartbeats slice indexes
+	for i, hb := range heartbeats {
+		if hb == nil || hb.Origin == models.HeartbeatOriginWakatime {
+			continue
+		}
+		byUser[hb.UserID] = append(byUser[hb.UserID], i)
+	}
+
+	updatedAnchors := make(map[AIAnchorKey]AIAnchor)
+	for userID, indices := range byUser {
+		sort.SliceStable(indices, func(i, j int) bool {
+			a, b := heartbeats[indices[i]], heartbeats[indices[j]]
+			if !a.Time.T().Equal(b.Time.T()) {
+				return a.Time.T().Before(b.Time.T())
+			}
+			return a.Type == models.HeartbeatTypeFile && b.Type != models.HeartbeatTypeFile
+		})
+
+		timeout := models.DefaultHeartbeatsTimeout
+		for _, i := range indices {
+			if hb := heartbeats[i]; hb.User != nil {
+				timeout = hb.User.HeartbeatsTimeout()
+				break
+			}
+		}
+
+		localAnchors := make(map[string]AIAnchor) // for chronological chaining within this batch
+		for _, i := range indices {
+			hb := heartbeats[i]
+			if hb.Type == models.HeartbeatTypeFile {
+				if shouldReplaceAnchor(localAnchors[hb.Project], hb) {
+					localAnchors[hb.Project] = mapAnchorFromHeartbeat(hb)
+				}
+				continue
+			}
+			if !hb.IsAIHeartbeat() {
+				continue
+			}
+
+			anchor, ok := localAnchors[hb.Project]
+			if !isValidAIAnchor(anchor, hb.Time.T(), timeout) {
+				anchor, ok = srv.resolveAIAnchor(userID, hb.Project, hb.Time.T(), timeout) // "global" (out-of-batch) anchors
+				if ok {
+					localAnchors[hb.Project] = anchor // local now not actually "local" anymore
+				}
+			}
+
+			hbNew := reattributeAIHeartbeat(hb, anchor, ok, timeout)
+			result[i] = hbNew
+			// normalized AI heartbeats can also become anchors, chaining / "bridging" metadata through the session
+			if shouldReplaceAnchor(localAnchors[hbNew.Project], hbNew) {
+				localAnchors[hbNew.Project] = mapAnchorFromHeartbeat(hbNew)
+			}
+		}
+
+		for project, anchor := range localAnchors {
+			updatedAnchors[AIAnchorKey{UserID: userID, Project: project}] = anchor
+		}
+	}
+
+	return result, updatedAnchors // new anchors found in this slice
+}
+
+// resolveAIAnchor looks up latest anchor for a project within timeout, checking first and falling back to database on a miss
+func (srv *HeartbeatService) resolveAIAnchor(userID, project string, at time.Time, timeout time.Duration) (AIAnchor, bool) {
+	key := AIAnchorKey{UserID: userID, Project: project}
+
+	if item := srv.anchorCache.Get(key); item != nil {
+		cached := item.Value()
+		if !cached.Found {
+			if !at.Before(cached.Anchor.Time) {
+				return AIAnchor{}, false // cached empty query
+			}
+		} else if isValidAIAnchor(cached.Anchor, at, timeout) {
+			return cached.Anchor, true
+		}
+	}
+
+	hb, err := srv.fetchLatestAIAnchor(userID, project, at.Add(-timeout), at)
+	if err != nil {
+		slog.Error("failed to fetch latest anchor for AI heartbeat normalization", "error", err, "user_id", userID, "project", project)
+		return AIAnchor{}, false
+	}
+	if hb == nil {
+		if item := srv.anchorCache.Get(key); item == nil || (!item.Value().Found && !at.Before(item.Value().Anchor.Time)) {
+			srv.anchorCache.Set(key, aiAnchorCacheValue{Anchor: AIAnchor{Time: at}}, aiAnchorCacheNegativeTtl) // cache negative result for a short period to prevent repeated db lookups
+		}
+		return AIAnchor{}, false
+	}
+
+	anchor := mapAnchorFromHeartbeat(hb)
+	if item := srv.anchorCache.Get(key); item == nil || !item.Value().Found || !item.Value().Anchor.Time.After(anchor.Time) {
+		srv.anchorCache.Set(key, aiAnchorCacheValue{Anchor: anchor, Found: true}, aiAnchorCacheTTl)
+	}
+	return anchor, true
+}
+
+func (srv *HeartbeatService) fetchLatestAIAnchor(userID, project string, from, to time.Time) (*models.Heartbeat, error) {
+	// find actual file heartbeat (coding, ai coding, any other category)
+	fileHb, err := srv.repository.GetLatestByUserWithin(userID, map[string][]string{
+		"project": {project},
+		"type":    {models.HeartbeatTypeFile},
+	}, from, to)
+	if err != nil {
+		return nil, err
+	}
+
+	// find already normalized ai app heartbeat from a previous run (-> can contribute to the chain too)
+	aiHb, err := srv.repository.GetLatestByUserWithin(userID, map[string][]string{
+		"project": {project},
+		"type":    {models.HeartbeatTypeApp},
+		"entity":  {models.UnassignedAIAgentSessionEntity},
+	}, from, to)
+	if err != nil {
+		return nil, err
+	}
+
+	if fileHb == nil {
+		return aiHb, nil
+	}
+	if aiHb != nil && aiHb.Time.T().After(fileHb.Time.T()) {
+		return aiHb, nil
+	}
+	return fileHb, nil
+}
+
+// cacheAIAnchors stores anchors seen or resolved during a normalization run after the corresponding heartbeats were persisted successfully
+func (srv *HeartbeatService) cacheAIAnchors(anchors map[AIAnchorKey]AIAnchor) {
+	for key, anchor := range anchors {
+		if item := srv.anchorCache.Get(key); item != nil {
+			v := item.Value()
+			if v.Found && !anchor.Time.After(v.Anchor.Time) {
+				continue
+			}
+		}
+		srv.anchorCache.Set(key, aiAnchorCacheValue{Anchor: anchor, Found: true}, aiAnchorCacheTTl)
+	}
+}
+
+// ReattributeAIHeartbeats returns a new chronologically sorted slice with AI heartbeats normalized and forward-filled from seedAnchors
+func ReattributeAIHeartbeats(hbs []*models.Heartbeat, seedAnchors map[string]AIAnchor, timeout time.Duration) ([]*models.Heartbeat, map[string]AIAnchor) {
+	hbsOrdered := make([]*models.Heartbeat, len(hbs))
+	copy(hbsOrdered, hbs)
+
+	sort.SliceStable(hbsOrdered, func(i, j int) bool {
+		ti, tj := hbsOrdered[i].Time.T(), hbsOrdered[j].Time.T()
+		if !ti.Equal(tj) {
+			return ti.Before(tj)
+		}
+		// prefer file heartbeats over AI heartbeats at same timestamp
+		iIsFile, jIsFile := hbsOrdered[i].Type == models.HeartbeatTypeFile, hbsOrdered[j].Type == models.HeartbeatTypeFile
+		return iIsFile && !jIsFile
+	})
+
+	anchors := make(map[string]AIAnchor, len(seedAnchors))
+	maps.Copy(anchors, seedAnchors)
+
+	result := make([]*models.Heartbeat, len(hbsOrdered))
+	for i, hb := range hbsOrdered {
+		if hb.IsAIHeartbeat() {
+			anchor, ok := anchors[hb.Project]
+			ok = ok && isValidAIAnchor(anchor, hb.Time.T(), timeout)
+			normalized := reattributeAIHeartbeat(hb, anchor, ok, timeout)
+			result[i] = normalized
+			if shouldReplaceAnchor(anchors[normalized.Project], normalized) {
+				anchors[normalized.Project] = mapAnchorFromHeartbeat(normalized)
+			}
+		} else {
+			result[i] = hb
+			if hb.Type == models.HeartbeatTypeFile && shouldReplaceAnchor(anchors[hb.Project], hb) {
+				anchors[hb.Project] = mapAnchorFromHeartbeat(hb)
+			}
+		}
+	}
+
+	return result, anchors
+}
+
+// reattributeAIHeartbeat returns a shallow copy of hb with its entity normalized and empty language / branch fields forward-filled from anchor if it is within timeout
+func reattributeAIHeartbeat(hb *models.Heartbeat, anchor AIAnchor, hasAnchor bool, timeout time.Duration) *models.Heartbeat {
+	normalized := *hb
+	normalized.Entity = models.UnassignedAIAgentSessionEntity
+	if hasAnchor && isValidAIAnchor(anchor, hb.Time.T(), timeout) {
+		// hash deliberately left untouched (dedup key derived from the original client payload)
+		if normalized.Language == "" {
+			normalized.Language = anchor.Language
+		}
+		if normalized.Branch == "" {
+			normalized.Branch = anchor.Branch
+		}
+	}
+	return &normalized
+}
+
+func mapAnchorFromHeartbeat(hb *models.Heartbeat) AIAnchor {
+	return AIAnchor{Time: hb.Time.T(), Language: hb.Language, Branch: hb.Branch}
+}
+
+func shouldReplaceAnchor(current AIAnchor, hb *models.Heartbeat) bool {
+	t := hb.Time.T()
+	if current.Time.IsZero() || t.After(current.Time) {
+		return true
+	}
+	return t.Equal(current.Time) && hb.Type == models.HeartbeatTypeFile
+}
+
+func isValidAIAnchor(anchor AIAnchor, at time.Time, timeout time.Duration) bool {
+	return !anchor.Time.IsZero() && !anchor.Time.After(at) && at.Sub(anchor.Time) <= timeout
 }
 
 // isSingleProjectFilter tells whether the given repository filter map consists of exactly one entry, which is a single project value

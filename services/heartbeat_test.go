@@ -8,6 +8,7 @@ import (
 	"github.com/muety/wakapi/config"
 	"github.com/muety/wakapi/mocks"
 	"github.com/muety/wakapi/models"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/suite"
 )
@@ -133,6 +134,33 @@ func (suite *HeartbeatServiceTestSuite) TestHeartbeatService_LatestCacheNotEager
 	suite.HeartbeatRepository.AssertExpectations(suite.T())
 }
 
+func (suite *HeartbeatServiceTestSuite) TestHeartbeatService_InsertBatch_NormalizesAIHeartbeats() {
+	start := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	suite.user.HeartbeatsTimeoutSec = 600
+	anchor := &models.Heartbeat{Project: "p1", Language: "Go", Branch: "main", Time: models.CustomTime(start)}
+	suite.HeartbeatRepository.On("GetLatestByUserWithin", suite.user.ID, map[string][]string{"project": {"p1"}, "type": {models.HeartbeatTypeFile}}, mock.Anything, mock.Anything).Return(anchor, nil).Once()
+	suite.HeartbeatRepository.On("GetLatestByUserWithin", suite.user.ID, map[string][]string{"project": {"p1"}, "type": {models.HeartbeatTypeApp}, "entity": {models.UnassignedAIAgentSessionEntity}}, mock.Anything, mock.Anything).Return((*models.Heartbeat)(nil), nil).Once()
+	var inserted [][]*models.Heartbeat
+	suite.HeartbeatRepository.On("InsertBatch", mock.Anything).Run(func(args mock.Arguments) {
+		inserted = append(inserted, args.Get(0).([]*models.Heartbeat))
+	}).Return(nil)
+
+	hb1 := &models.Heartbeat{User: suite.user, UserID: suite.user.ID, Project: "p1", Type: models.HeartbeatTypeApp, Category: models.HeartbeatCategoryAiCoding, Entity: "Claude 1", Hash: "h1", Time: models.CustomTime(start.Add(5 * time.Minute))}
+	hb2 := &models.Heartbeat{User: suite.user, UserID: suite.user.ID, Project: "p1", Type: models.HeartbeatTypeApp, Category: models.HeartbeatCategoryAiCoding, Entity: "Claude 2", Hash: "h2", Time: models.CustomTime(start.Add(6 * time.Minute))}
+	suite.Require().NoError(suite.sut.InsertBatch([]*models.Heartbeat{hb1, hb2}))
+
+	hb3 := &models.Heartbeat{User: suite.user, UserID: suite.user.ID, Project: "p1", Type: models.HeartbeatTypeApp, Category: models.HeartbeatCategoryAiCoding, Entity: "Claude 3", Hash: "h3", Time: models.CustomTime(start.Add(12 * time.Minute))}
+	suite.Require().NoError(suite.sut.InsertBatch([]*models.Heartbeat{hb3}))
+
+	suite.Require().Len(inserted, 2)
+	assert.Equal(suite.T(), models.UnassignedAIAgentSessionEntity, inserted[0][0].Entity)
+	assert.Equal(suite.T(), "Go", inserted[0][1].Language)
+	assert.Equal(suite.T(), "main", inserted[1][0].Branch)
+	assert.Equal(suite.T(), "h1", inserted[0][0].Hash)
+	assert.Equal(suite.T(), "Claude 1", hb1.Entity) // input is not mutated
+	suite.HeartbeatRepository.AssertNumberOfCalls(suite.T(), "GetLatestByUserWithin", 2)
+}
+
 func (suite *HeartbeatServiceTestSuite) TestHeartbeatService_LatestCacheKeepsProjectDimensionInSync() {
 	repoResult := createTestHeartbeatAt(1, suite.user.ID, "p1", time.Unix(100, 0))
 	suite.HeartbeatRepository.On("GetLatestByFilters", suite.user, map[string][]string{"project": {"p1"}}, time.Time{}).Return(repoResult, nil).Once()
@@ -232,4 +260,57 @@ func (suite *HeartbeatServiceTestSuite) TestHeartbeatService_GetLatestByFilters_
 	}, 2*time.Second, 20*time.Millisecond)
 
 	suite.HeartbeatRepository.AssertNumberOfCalls(suite.T(), "GetLatestByFilters", 1)
+}
+
+func TestNormalizeAIHeartbeats(t *testing.T) {
+	start := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	timeout := 10 * time.Minute
+
+	fileHb := &models.Heartbeat{Project: "p1", Type: models.HeartbeatTypeFile, Language: "Go", Branch: "main", Time: models.CustomTime(start)}
+	appHb := &models.Heartbeat{
+		Project:       "p1",
+		Type:          models.HeartbeatTypeApp,
+		Category:      models.HeartbeatCategoryAiCoding,
+		Entity:        "Claude 123",
+		Hash:          "original-hash",
+		AIInputTokens: 42,
+		Time:          models.CustomTime(start.Add(5 * time.Minute)),
+	}
+	chainedHb := &models.Heartbeat{
+		Project:  "p1",
+		Type:     models.HeartbeatTypeApp,
+		Category: "AI CODING",
+		Entity:   "Claude 456",
+		Time:     models.CustomTime(start.Add(12 * time.Minute)),
+	}
+	preservedHb := &models.Heartbeat{
+		Project:  "p1",
+		Type:     models.HeartbeatTypeApp,
+		Category: models.HeartbeatCategoryAiCoding,
+		Entity:   "Claude 789",
+		Branch:   "feature",
+		Time:     models.CustomTime(start.Add(15 * time.Minute)),
+	}
+	farHb := &models.Heartbeat{
+		Project:  "p1",
+		Type:     models.HeartbeatTypeApp,
+		Category: models.HeartbeatCategoryAiCoding,
+		Entity:   "Claude 999",
+		Time:     models.CustomTime(start.Add(30 * time.Minute)),
+	}
+
+	normalized, _ := ReattributeAIHeartbeats([]*models.Heartbeat{fileHb, appHb, chainedHb, preservedHb, farHb}, map[string]AIAnchor{}, timeout)
+	assert.Len(t, normalized, 5)
+
+	assert.Equal(t, models.UnassignedAIAgentSessionEntity, normalized[1].Entity)
+	assert.Equal(t, "Go", normalized[1].Language)
+	assert.Equal(t, "main", normalized[1].Branch)
+	assert.Equal(t, "original-hash", normalized[1].Hash)
+	assert.Equal(t, 42, normalized[1].AIInputTokens)
+
+	assert.Equal(t, "Go", normalized[2].Language)    // chained from resolved app heartbeat
+	assert.Equal(t, "feature", normalized[3].Branch) // non-empty value preserved
+	assert.Equal(t, models.UnassignedAIAgentSessionEntity, normalized[4].Entity)
+	assert.Empty(t, normalized[4].Language)
+	assert.Equal(t, "Claude 123", appHb.Entity) // input is not mutated
 }

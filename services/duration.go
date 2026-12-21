@@ -260,10 +260,13 @@ func (srv *DurationService) getCached(from, to time.Time, user *models.User, fil
 func (srv *DurationService) getLive(from, to time.Time, user *models.User, interval time.Duration, includeEntities bool) (models.Durations, error) {
 	heartbeatsTimeout := interval
 
-	heartbeats, err := srv.heartbeatService.StreamAllWithinExcludingHeartbeats(from, to, user, models.ExcludeFromDurations)
+	heartbeats, err := srv.heartbeatService.StreamAllWithinRaw(from, to, user)
 	if err != nil {
 		return nil, err
 	}
+
+	// Note: (app, ai coding) and (file, ai coding) heartbeats may merge into the same duration group when their remaining metadata matches.
+	// This is intended: app heartbeats inherit language / branch from nearby anchor within the timeout and can be considered to represent the same agent activity
 
 	// Aggregation
 	// The below logic is approximately (no filtering, no "same day"-check) equivalent to the SQL query at scripts/aggregate_durations_mysql.sql.
@@ -277,6 +280,10 @@ func (srv *DurationService) getLive(from, to time.Time, user *models.User, inter
 	entityDurations := make(map[tuple.Tuple2[string, string]]time.Duration)
 
 	for h := range heartbeats {
+		if h.IsExcludedFromDurations() {
+			continue // keep excluding legacy un-migrated (app, ai coding) heartbeats (see #999).
+		}
+
 		if h.User == nil {
 			h.User = user
 		}

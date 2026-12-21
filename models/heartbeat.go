@@ -23,29 +23,15 @@ const (
 )
 
 const (
-	// https://github.com/wakatime/wakatime-cli/blob/5fb9caaef329a697c196ab67747d7875b5749c8b/pkg/heartbeat/category.go#L63-L84
-	HeartbeatCategoryAiCoding = "ai coding"
+	HeartbeatCategoryAiCoding      = "ai coding" // https://github.com/wakatime/wakatime-cli/blob/5fb9caaef329a697c196ab67747d7875b5749c8b/pkg/heartbeat/category.go#L63-L84
+	HeartbeatOriginWakatime        = "wakatime"  // all imported heartbeats (also from other wakapi instances) will have wakatime origin
+	UnassignedAIAgentSessionEntity = "Unassigned AI agent session"
 )
-
-type HeartbeatExclusionFilter struct {
-	Type     string
-	Category string
-}
 
 var (
 	ErrInvalidHeartbeat  = errors.New("invalid heartbeat object")
 	ErrOutdatedHeartbeat = errors.New("outdated heartbeat object")
 )
-
-func HeartbeatMaxAgeHint(maxAge time.Duration) string {
-	return fmt.Sprintf("(older than server's heartbeat_max_age setting of %v hours)", int(maxAge.Hours()))
-}
-
-// ExcludeFromDurations holds heartbeats which shall be excluded when aggregating durations, and thus won't contribute to any kind of statistics.
-// E.g. exclude heartbeats sent by AI coding agents to capture "thinking time", i.e. AI session activity without a file entity associated (see https://github.com/muety/wakapi/issues/964).
-var ExcludeFromDurations = []HeartbeatExclusionFilter{
-	{Type: HeartbeatTypeApp, Category: HeartbeatCategoryAiCoding},
-}
 
 type Heartbeat struct {
 	ID              uint64 `json:"-" gorm:"primary_key" hash:"ignore"`
@@ -219,6 +205,23 @@ func (h *Heartbeat) Hashed() *Heartbeat {
 	}
 	h.Hash = fmt.Sprintf("%x", hash) // "uint64 values with high bit set are not supported"
 	return h
+}
+
+func (h *Heartbeat) IsAIHeartbeat() bool {
+	return h.Type == HeartbeatTypeApp && strings.EqualFold(h.Category, HeartbeatCategoryAiCoding)
+}
+
+func (h *Heartbeat) IsNormalizedAIHeartbeat() bool {
+	return h.IsAIHeartbeat() && h.Entity == UnassignedAIAgentSessionEntity
+}
+
+func (h *Heartbeat) IsExcludedFromDurations() bool {
+	// keeps excluding legacy un-migrated (app, ai coding) heartbeats (see #999).
+	return h.IsAIHeartbeat() && h.Entity != UnassignedAIAgentSessionEntity
+}
+
+func HeartbeatMaxAgeHint(maxAge time.Duration) string {
+	return fmt.Sprintf("(older than server's heartbeat_max_age setting of %v hours)", int(maxAge.Hours()))
 }
 
 func GetEntityColumn(t uint8) string {
