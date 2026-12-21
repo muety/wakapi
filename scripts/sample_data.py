@@ -323,6 +323,7 @@ def make_gui(callback: Callable[[ConfigParams, Callable[[int], None]], None]) ->
     batch_size_input_label = QLabel('Batch Size:')
     batch_size_input = QSpinBox()
     batch_size_input.setMinimum(1)
+    batch_size_input.setMaximum(1024)
     batch_size_input.setValue(1)
 
     form_layout_2.addRow(heartbeats_input_label, heartbeats_input)
