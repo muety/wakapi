@@ -113,7 +113,7 @@ func (srv *HeartbeatService) incrementCount(key string, delta int64) {
 func (srv *HeartbeatService) Insert(heartbeat *models.Heartbeat) error {
 	heartbeats, anchors := srv.normalizeAIHeartbeats([]*models.Heartbeat{heartbeat})
 	hb := heartbeats[0]
-	go srv.updateEntityUserCacheByHeartbeat(hb)
+	srv.updateEntityUserCacheByHeartbeat(hb)
 	err := srv.repository.InsertBatch([]*models.Heartbeat{hb})
 	if err == nil {
 		srv.cacheAIAnchors(anchors)
@@ -140,7 +140,7 @@ func (srv *HeartbeatService) InsertBatch(heartbeats []*models.Heartbeat) error {
 
 	normalizedHeartbeats, anchors := srv.normalizeAIHeartbeats(filteredHeartbeats)
 	for _, hb := range normalizedHeartbeats {
-		go srv.updateEntityUserCacheByHeartbeat(hb)
+		srv.updateEntityUserCacheByHeartbeat(hb)
 	}
 
 	err := srv.repository.InsertBatch(normalizedHeartbeats)
@@ -464,15 +464,15 @@ func (srv *HeartbeatService) updateEntityUserCache(entityType uint8, entityKey s
 }
 
 func (srv *HeartbeatService) updateEntityUserCacheByHeartbeat(hb *models.Heartbeat) {
-	go srv.updateEntityUserCache(models.SummaryProject, hb.Project, hb.UserID)
-	go srv.updateEntityUserCache(models.SummaryLanguage, hb.Language, hb.UserID)
-	go srv.updateEntityUserCache(models.SummaryEditor, hb.Editor, hb.UserID)
-	go srv.updateEntityUserCache(models.SummaryOS, hb.OperatingSystem, hb.UserID)
-	go srv.updateEntityUserCache(models.SummaryMachine, hb.Machine, hb.UserID)
-	go srv.updateEntityUserCache(models.SummaryBranch, hb.Branch, hb.UserID)
-	go srv.updateEntityUserCache(models.SummaryEntity, hb.Entity, hb.UserID)
-	go srv.updateEntityUserCache(models.SummaryCategory, hb.Category, hb.UserID)
-	go srv.updateEntityUserCache(models.SummaryAiModel, hb.AIModel, hb.UserID)
+	srv.updateEntityUserCache(models.SummaryProject, hb.Project, hb.UserID)
+	srv.updateEntityUserCache(models.SummaryLanguage, hb.Language, hb.UserID)
+	srv.updateEntityUserCache(models.SummaryEditor, hb.Editor, hb.UserID)
+	srv.updateEntityUserCache(models.SummaryOS, hb.OperatingSystem, hb.UserID)
+	srv.updateEntityUserCache(models.SummaryMachine, hb.Machine, hb.UserID)
+	srv.updateEntityUserCache(models.SummaryBranch, hb.Branch, hb.UserID)
+	srv.updateEntityUserCache(models.SummaryEntity, hb.Entity, hb.UserID)
+	srv.updateEntityUserCache(models.SummaryCategory, hb.Category, hb.UserID)
+	srv.updateEntityUserCache(models.SummaryAiModel, hb.AIModel, hb.UserID)
 }
 
 func (srv *HeartbeatService) notifyBatch(heartbeats []*models.Heartbeat) {
