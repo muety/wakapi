@@ -270,28 +270,79 @@ Purpose: normalize pre-existing legacy `(app, ai coding)` rows (session-ID entit
 
 ### 5.1 Migration mechanics
 
-- Add a new synchronous migration in `migrations/` registered via `registerPostMigration` with `background: false` (runs after schema migrations, blocking startup until complete), guarded by `hasRun` / `setHasRun`.
-- Do not start service goroutines or rely on in-memory caches; operate directly on `*gorm.DB`. Reuse the shared pure normalization helper (without import cycles).
-- Make it rerunnable/idempotent: only stamp entity/fill empty fields, never overwrite non-empty values; set the migration marker only after full success.
+- Add `migrations/20261223_normalize_ai_heartbeats.go`, registered via `registerPostMigration` with `background: false` (runs after schema migrations, blocking startup until complete) and migration name `20261223-normalize_ai_heartbeats`, guarded by `hasRun` / `setHasRun`.
+- Do not start service goroutines or rely on in-memory caches; operate directly on `*gorm.DB`. Reuse `services.ReattributeAIHeartbeats` directly (no import cycle: `migrations` is only imported by `main.go` and `services` does not import `migrations`).
+- Make it rerunnable/idempotent: only stamp entity/fill empty fields, never overwrite non-empty values; set the migration marker only after full success. On any error return it (migration runner aborts startup) and leave the marker unset; partial writes are safe to retry.
+- Extract the migration body into an unexported helper (e.g. `normalizeLegacyAIHeartbeats(db) (int, error)`) so it can be tested directly and idempotency can be verified without relying only on the marker.
 
 ### 5.2 Algorithm
 
-- Iterate users that have `(app, ai coding)` heartbeats (at minimum; skip others quickly).
-- For each user, load the user's heartbeat timeout.
-- Determine the earliest AI heartbeat timestamp for the user; candidate processing only needs to start at `earliestAI - timeout` (older file anchors cannot be within timeout of any AI heartbeat). Fetch candidates (`type = file OR AI heartbeat`) in bounded chunks ordered by `(time, id)` using keyset/time pagination; include the initial overlap window to seed anchors.
-- Run the same forward-fill normalization pass, carrying the per-project anchor map across chunks (file anchors and already-normalized AI heartbeats, exact project matching, timeout equality accepted, file-before-AI on equal timestamps).
-- Batch-update changed rows with explicit columns `entity`, `language`, `branch` in transactions; never change `hash`, `created_at`, AI fields, etc. Avoid iterating open result sets while updating (especially for SQLite): materialize each chunk, then update.
+- Collect affected user IDs with one query:
+  ```go
+  db.Model(&models.Heartbeat{}).
+      Where("type = ? AND category = ?", models.HeartbeatTypeApp, models.HeartbeatCategoryAiCoding).
+      Distinct("user_id").
+      Pluck("user_id", &userIDs)
+  ```
+  Category casing can be assumed lower-case (`ai coding`); this query is one full scan of the heartbeats table, which is acceptable for a one-off startup migration.
+- For each user, load only `id` and `heartbeats_timeout_sec` from `users`; resolve timeout with fallback to `models.DefaultHeartbeatsTimeout`. If the user row is missing (orphaned heartbeats), log a warning and skip.
+- Determine earliest and latest AI heartbeat timestamps for the user with two small `Select("time")` queries ordered `time ASC` / `time DESC` (avoids `MIN/MAX` return-type differences between SQLite/MySQL/Postgres when scanning into `CustomTime`).
+- Compute the processing range `from = earliestAI - timeout` (older file anchors cannot be within timeout of any AI heartbeat) through `latestAI` inclusive. Convert to a half-open loop end `to = latestAI + 1ms` because `CustomTime` stores millisecond precision.
+- Iterate the range in bounded half-open time windows of 24h:
+  ```go
+  for windowFrom := from; windowFrom.Before(to); {
+      windowTo := windowFrom.Add(24 * time.Hour)
+      if windowTo.After(to) {
+          windowTo = to
+      }
+      // query candidates in [windowFrom, windowTo), normalize, update changed rows
+      windowFrom = windowTo
+  }
+  ```
+  Time-window pagination (rather than `LIMIT/OFFSET` or row-keyset pagination) avoids `OFFSET` scans, uses the `(user_id, time, ...)` index for a range seek on `idx_time_user_project_lang`, bounds memory to roughly one day of a user's rows, and keeps all rows with equal timestamps in the same chunk so file-before-AI tie-breaking remains correct. No dialect-specific SQL is needed; comparisons use `models.CustomTime` parameters (required because SQLite stores heartbeats' `time` as Unix epoch milliseconds, while MySQL/Postgres store timestamp columns).
+- Candidate query per chunk (select only needed columns to reduce I/O and memory on large tables):
+  ```go
+  db.Model(&models.Heartbeat{}).
+      Select("id", "user_id", "entity", "type", "category", "project", "branch", "language", "time").
+      Where("user_id = ?", userID).
+      Where("time >= ? AND time < ?", models.CustomTime(windowFrom.Local()), models.CustomTime(windowTo.Local())).
+      Where("(type = ? OR (type = ? AND category = ?))", models.HeartbeatTypeFile, models.HeartbeatTypeApp, models.HeartbeatCategoryAiCoding).
+      Order("time ASC").
+      Order("id ASC").
+      Find(&candidates)
+  ```
+- Run `services.ReattributeAIHeartbeats(candidates, anchors, timeout)` and carry the returned per-project anchor map across chunks (file anchors and normalized AI heartbeats, exact project matching, timeout equality accepted, file-before-AI on equal timestamps). Start with an empty anchor map; the first window begins at `earliestAI - timeout`, so its preceding file heartbeats seed anchors naturally.
+- Materialize each chunk before updating (never update while an open result set is iterating, especially on SQLite). Compare normalized AI rows against originals by ID; collect only rows where `Entity`, `Language`, or `Branch` changed. Log per-chunk debug counts (`user_id`, chunk from/to, candidates, changed).
+- Batch-update changed rows in explicit column updates, chunked by 1024 rows with one transaction per chunk:
+  ```go
+  db.Model(&models.Heartbeat{}).
+      Where("id = ? AND user_id = ?", hb.ID, hb.UserID).
+      Updates(map[string]any{
+          "entity":   hb.Entity,
+          "language": hb.Language,
+          "branch":   hb.Branch,
+      })
+  ```
+  Using an explicit map (rather than `Save`) guarantees only those columns are written and that empty strings are persisted, while `hash`, timestamps, `created_at`, AI fields, etc. remain untouched on all dialects.
 - Do **not** regenerate durations/summaries inside the migration; in-memory caches are empty because this runs at startup.
 
-### 5.3 Rollout / derived data
+### 5.3 Logging
+
+- Migration start: log affected user count (`slog.Info`).
+- Per user, before processing: log `user_id`, processing range `from`/`to` (formatted, e.g. RFC3339), resolved timeout, and elapsed time after completion with total changed rows (`slog.Info`). This keeps track of which user is being migrated over which historical date range.
+- Per chunk: `slog.Debug` with user, chunk range, candidate and changed counts.
+- On failure: log `slog.Error` with `user_id`, range, and error, then return wrapped error so startup fails visibly; migration marker stays unset.
+- On completion: `slog.Info` with total users/changed count and elapsed time; include a reminder that affected users should run **Settings → Regenerate summaries**.
+
+### 5.4 Rollout / derived data
 
 - Previously legacy rows were excluded, and now they become normalized and included (with language/branch filled and generic entity). Existing persisted durations and summaries are therefore stale for users with such history.
 - Document that affected users should run **Settings → Regenerate summaries** after upgrading; that action clears summaries and performs a full duration regeneration. Old values remain until then (lazy/incremental updates alone will not rewrite all historical durations).
 - Because migration runs offline at startup before ingestion, no event-based invalidation or concurrency handling is required.
 
-### 5.4 Phase 3 tests
+### 5.5 Phase 3 tests
 
-- One SQLite migration integration test: legacy session-ID row gets the constant entity and filled empty language/branch from a preceding file anchor; `hash`/AI fields stay unchanged; rerun is a no-op.
+- One SQLite migration integration test (following repository SQLite test setup with `config.Empty()`/`config.Set`): legacy session-ID row gets the constant entity and filled empty language/branch from a preceding file anchor; `hash`, timestamps, and AI fields stay unchanged; second run is a no-op (also verify rerun after removing the marker leaves the row unchanged, proving helper idempotency).
 
 ---
 
@@ -335,3 +386,6 @@ Purpose: normalize pre-existing legacy `(app, ai coding)` rows (session-ID entit
 | 2026-12-23 | Phase 2 seeding is a private detail of `NormalizeAIHeartbeats` (overlap window anchors) rather than an exported helper; chunk processing uses a plain 24h time-window loop and `slice.Chunk` only for repository batch updates. |
 | 2026-12-23 | Phase 2 makes insert-time entity cache updates synchronous to avoid racing post-import invalidation; the in-memory operations are cheap compared to DB inserts. |
 | 2026-12-23 | Phase 2 import range tracking reuses zero-value `minImported`/`maxImported` timestamps; tests cover only the core update, normalization, and import-ordering behavior. |
+| 2026-12-23 | Phase 3 migration uses bounded 24h half-open time windows ordered by `(time, id)` with `CustomTime` parameters and minimal column selection for large heartbeats tables; equal timestamps stay within one chunk to preserve tie-breaking. |
+| 2026-12-23 | Phase 3 updates changed rows with explicit `entity`/`language`/`branch` column maps in 1024-row transaction batches, never `Save()`; `hash`, timestamps, and AI fields remain untouched across all DB dialects. |
+| 2026-12-23 | Phase 3 logs per-user `user_id` plus from/to range (INFO), chunk progress counts (DEBUG), failures with context (ERROR), and completion summary; marker is set only after full success. |
