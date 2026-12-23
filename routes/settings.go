@@ -1251,12 +1251,6 @@ func (h *SettingsHandler) regenerateSummaries(user *models.User) error {
 }
 
 func (h *SettingsHandler) finalizeImport(user *models.User, r *http.Request, minImported, maxImported time.Time) {
-	if !h.tryLockAggregation(user.ID) {
-		conf.Log().Request(r).Warn("summary regeneration already in progress after import", "userID", user.ID)
-		return
-	}
-	defer h.toggleAggregationLock(user.ID, false)
-
 	if !minImported.IsZero() {
 		changed, err := h.heartbeatSrvc.NormalizeAIHeartbeats(user, minImported, maxImported.Add(time.Millisecond))
 		if err != nil {
@@ -1265,6 +1259,12 @@ func (h *SettingsHandler) finalizeImport(user *models.User, r *http.Request, min
 			slog.Info("normalized imported AI heartbeats", "userID", user.ID, "count", changed)
 		}
 	}
+
+	if !h.tryLockAggregation(user.ID) {
+		conf.Log().Request(r).Warn("summary regeneration already in progress after import", "userID", user.ID)
+		return
+	}
+	defer h.toggleAggregationLock(user.ID, false)
 
 	if err := h.regenerateSummaries(user); err != nil {
 		conf.Log().Request(r).Error("failed to regenerate summaries for user", "userID", user.ID, "error", err)

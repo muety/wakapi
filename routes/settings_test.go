@@ -170,6 +170,24 @@ func (suite *SettingsHandlerTestSuite) TestSettingsHandler_FinalizeImport_Normal
 	suite.AggregationService.AssertExpectations(suite.T())
 }
 
+func (suite *SettingsHandlerTestSuite) TestSettingsHandler_FinalizeImport_NormalizesWhileAggregationLocked() {
+	user := &models.User{ID: "import_user"}
+	minImported := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	maxImported := minImported.Add(time.Hour)
+	suite.Sut.tryLockAggregation(user.ID)
+	defer suite.Sut.toggleAggregationLock(user.ID, false)
+
+	suite.HeartbeatService.
+		On("NormalizeAIHeartbeats", user, minImported, maxImported.Add(time.Millisecond)).
+		Return(1, nil).Once()
+
+	suite.Sut.finalizeImport(user, httptest.NewRequest(http.MethodPost, "/settings", nil), minImported, maxImported)
+
+	suite.HeartbeatService.AssertExpectations(suite.T())
+	suite.SummaryService.AssertNotCalled(suite.T(), "DeleteByUser", mock.Anything)
+	suite.AggregationService.AssertNotCalled(suite.T(), "AggregateSummaries", mock.Anything, mock.Anything)
+}
+
 func (suite *SettingsHandlerTestSuite) TestSettingsHandler_FinalizeImport_SkipsNormalizationWithoutHeartbeats() {
 	user := &models.User{ID: "import_user"}
 	suite.SummaryService.On("DeleteByUser", user.ID).Return(nil).Once()
