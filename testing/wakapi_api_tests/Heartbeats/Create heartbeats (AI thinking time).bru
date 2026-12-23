@@ -11,11 +11,11 @@ post {
 }
 
 docs {
-  Creates heartbeats for testing the "AI thinking time" exclusion from duration aggregations (see issue #964).
+  Creates heartbeats for testing normalization and inclusion of "AI thinking time" heartbeats in duration aggregations (see issues #964, #999).
 
-  Sends 2x app heartbeats (AI "thinking time", as sent by AI plugins like e.g. the Claude Code extension), 90s apart (= one heartbeat session, if not excluded).
+  Sends 2x legacy-style app heartbeats (type=app, category="ai coding", session-ID entity, empty language/branch), 15s apart. They should be normalized on ingestion to the generic AI entity, inherit language/branch from the regular file heartbeats above within the timeout, and form one AI duration group.
 
-  No file heartbeats are created here on purpose: the regular heartbeat creation tests above already provide the positive control for regular (non-AI) heartbeats being counted as usual, especially their exact-duration assertions (e.g. the Shield badge tests).
+  The regular heartbeat creation tests above provide the positive control for regular (non-AI) heartbeats being counted as usual, especially their exact-duration assertions (e.g. the Shield badge tests).
 }
 
 auth:bearer {

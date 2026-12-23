@@ -81,7 +81,6 @@ func normalizeLegacyAIHeartbeats(db *gorm.DB) (int, error) {
 		"changed_heartbeats", totalChanged,
 		"elapsed", time.Since(start),
 	)
-	slog.Info("affected users should run 'Settings -> Regenerate summaries' to refresh historical durations")
 
 	return totalChanged, nil
 }

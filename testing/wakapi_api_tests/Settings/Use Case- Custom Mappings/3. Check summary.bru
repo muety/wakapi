@@ -18,9 +18,14 @@ auth:bearer {
   token: {{WRITEUSER_TOKEN}}
 }
 
+docs {
+  Verifies that the custom ".go" -> "Gogo" mapping applies to file heartbeats.
+  Normalized AI heartbeats also show up in today's summary; since custom mappings are applied by file extension and their generic entity has no ".go" extension, they retain their inherited "Go" language. Hence two languages are expected while the mapping is active.
+}
+
 assert {
   res.status: eq 200
-  res('languages'): length 1
+  res('languages'): length 2
 }
 
 script:pre-request {
@@ -30,7 +35,11 @@ script:pre-request {
 
 tests {
   test("Correct language", function () {
-      expect(res.body.languages[0].key).to.eql('Gogo');
+      const gogo = res.body.languages.find((l) => l.key === 'Gogo')
+      expect(gogo).to.not.be.undefined;
+      expect(gogo.total).to.be.gt(0);
+      const go = res.body.languages.find((l) => l.key === 'Go')
+      expect(go).to.not.be.undefined;
   });
   
 }

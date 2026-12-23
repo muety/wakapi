@@ -1,5 +1,5 @@
 meta {
-  name: Get summary (AI thinking time excluded)
+  name: Get summary (AI thinking time included)
   type: http
   seq: 10
 }
@@ -16,8 +16,8 @@ params:query {
 }
 
 docs {
-  Validates that "AI thinking time" heartbeats (type=app, category="ai coding", as sent by AI plugins like e.g. the Claude Code extension) are excluded from duration aggregations (see issue #964).
-  Prerequisite: the "Create heartbeats (AI thinking time)" request in the Heartbeats folder has been run before — that request "squashes" an AI heartbeat session between the regular file heartbeats creating by the other tests in the Heartbeats folder.
+  Validates that normalized "AI thinking time" heartbeats (type=app, category="ai coding", as sent by AI plugins like e.g. the Claude Code extension) are normalized and included in duration aggregations (see issues #964, #999).
+  Prerequisite: the "Create heartbeats (AI thinking time)" request in the Heartbeats folder has been run before.
 
   Note: filtering by project bypasses the caches and computes the summary based on raw heartbeats, which is why no `?recompute=` is required.
 
@@ -34,19 +34,21 @@ assert {
   res('projects'): length 1
   res('projects[0].total'): gt 0
   res('languages'): length 1
-  res('categories'): length 1
+  res('categories'): length 2
 }
 
 tests {
-  test("AI thinking heartbeats are not counted as language", function () {
+  test("AI thinking heartbeats inherit language from anchor", function () {
       const unknownLanguage = res.body.languages.find((l) => l.key.toLowerCase() === "unknown")
       expect(unknownLanguage).to.be.undefined;
       expect(res.body.languages[0].key).to.eql("Go");
   });
-  
-  test("AI thinking heartbeats are not counted as category", function () {
+
+  test("Normalized AI thinking heartbeats are counted as category", function () {
       const aiCoding = res.body.categories.find((c) => c.key.toLowerCase() === "ai coding")
-      expect(aiCoding).to.be.undefined;
-      expect(res.body.categories[0].key).to.eql("coding");
+      expect(aiCoding).to.not.be.undefined;
+      expect(aiCoding.total).to.be.gt(0);
+      const coding = res.body.categories.find((c) => c.key.toLowerCase() === "coding")
+      expect(coding).to.not.be.undefined;
   });
 }
