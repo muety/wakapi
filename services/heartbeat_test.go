@@ -138,8 +138,10 @@ func (suite *HeartbeatServiceTestSuite) TestHeartbeatService_InsertBatch_Normali
 	start := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
 	suite.user.HeartbeatsTimeoutSec = 600
 	anchor := &models.Heartbeat{Project: "p1", Language: "Go", Branch: "main", Time: models.CustomTime(start)}
-	suite.HeartbeatRepository.On("GetLatestByUserWithin", suite.user.ID, map[string][]string{"project": {"p1"}, "type": {models.HeartbeatTypeFile}}, mock.Anything, mock.Anything).Return(anchor, nil).Once()
-	suite.HeartbeatRepository.On("GetLatestByUserWithin", suite.user.ID, map[string][]string{"project": {"p1"}, "type": {models.HeartbeatTypeApp}, "entity": {models.UnassignedAIAgentSessionEntity}}, mock.Anything, mock.Anything).Return((*models.Heartbeat)(nil), nil).Once()
+	fileFilters := map[string][]string{"project": {"p1"}, "type": {models.HeartbeatTypeFile}}
+	aiFilters := map[string][]string{"project": {"p1"}, "type": {models.HeartbeatTypeApp}, "entity": {models.UnassignedAIAgentSessionEntity}}
+	suite.HeartbeatRepository.On("GetLatestByUserWithin", suite.user.ID, fileFilters, start.Add(-5*time.Minute), start.Add(15*time.Minute)).Return(anchor, nil).Once()
+	suite.HeartbeatRepository.On("GetLatestByUserWithin", suite.user.ID, aiFilters, start.Add(-5*time.Minute), start.Add(15*time.Minute)).Return((*models.Heartbeat)(nil), nil).Once()
 	var inserted [][]*models.Heartbeat
 	suite.HeartbeatRepository.On("InsertBatch", mock.Anything).Run(func(args mock.Arguments) {
 		inserted = append(inserted, args.Get(0).([]*models.Heartbeat))
@@ -159,6 +161,100 @@ func (suite *HeartbeatServiceTestSuite) TestHeartbeatService_InsertBatch_Normali
 	assert.Equal(suite.T(), "h1", inserted[0][0].Hash)
 	assert.Equal(suite.T(), "Claude 1", hb1.Entity) // input is not mutated
 	suite.HeartbeatRepository.AssertNumberOfCalls(suite.T(), "GetLatestByUserWithin", 2)
+}
+
+func (suite *HeartbeatServiceTestSuite) TestHeartbeatService_InsertBatch_ResolvesNewerDBAnchorWithinBatch() {
+	start := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	suite.user.HeartbeatsTimeoutSec = 600
+	fileFilters := map[string][]string{"project": {"p1"}, "type": {models.HeartbeatTypeFile}}
+	aiFilters := map[string][]string{"project": {"p1"}, "type": {models.HeartbeatTypeApp}, "entity": {models.UnassignedAIAgentSessionEntity}}
+	f1 := &models.Heartbeat{Project: "p1", Language: "Go", Branch: "main", Time: models.CustomTime(start)}
+	f2 := &models.Heartbeat{Project: "p1", Language: "Python", Branch: "dev", Time: models.CustomTime(start.Add(6 * time.Minute))}
+	suite.HeartbeatRepository.On("GetLatestByUserWithin", suite.user.ID, fileFilters, start.Add(-8*time.Minute), start.Add(12*time.Minute)).Return(f2, nil).Once()
+	suite.HeartbeatRepository.On("GetLatestByUserWithin", suite.user.ID, aiFilters, start.Add(-8*time.Minute), start.Add(12*time.Minute)).Return((*models.Heartbeat)(nil), nil).Once()
+	suite.HeartbeatRepository.On("GetLatestByUserWithin", suite.user.ID, fileFilters, start.Add(-8*time.Minute), start.Add(2*time.Minute)).Return(f1, nil).Once()
+	suite.HeartbeatRepository.On("GetLatestByUserWithin", suite.user.ID, aiFilters, start.Add(-8*time.Minute), start.Add(2*time.Minute)).Return((*models.Heartbeat)(nil), nil).Once()
+	var inserted []*models.Heartbeat
+	suite.HeartbeatRepository.On("InsertBatch", mock.Anything).Run(func(args mock.Arguments) {
+		inserted = args.Get(0).([]*models.Heartbeat)
+	}).Return(nil).Once()
+
+	ai1 := &models.Heartbeat{User: suite.user, UserID: suite.user.ID, Project: "p1", Type: models.HeartbeatTypeApp, Category: models.HeartbeatCategoryAiCoding, Entity: "Claude 1", Hash: "h1", Time: models.CustomTime(start.Add(2 * time.Minute))}
+	ai2 := &models.Heartbeat{User: suite.user, UserID: suite.user.ID, Project: "p1", Type: models.HeartbeatTypeApp, Category: models.HeartbeatCategoryAiCoding, Entity: "Claude 2", Hash: "h2", Time: models.CustomTime(start.Add(7 * time.Minute))}
+	suite.Require().NoError(suite.sut.InsertBatch([]*models.Heartbeat{ai1, ai2}))
+
+	suite.Require().Len(inserted, 2)
+	assert.Equal(suite.T(), "Go", inserted[0].Language)
+	assert.Equal(suite.T(), "main", inserted[0].Branch)
+	assert.Equal(suite.T(), "Python", inserted[1].Language)
+	assert.Equal(suite.T(), "dev", inserted[1].Branch)
+
+	cached := suite.sut.anchorCache.Get(AIAnchorKey{UserID: suite.user.ID, Project: "p1"})
+	suite.Require().NotNil(cached)
+	assert.Equal(suite.T(), "Python", cached.Value().Anchor.Language)
+	assert.Equal(suite.T(), "dev", cached.Value().Anchor.Branch)
+}
+
+func (suite *HeartbeatServiceTestSuite) TestHeartbeatService_Insert_HistoricalLookupDoesNotPoisonAnchorCache() {
+	start := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	suite.user.HeartbeatsTimeoutSec = 600
+	fileFilters := map[string][]string{"project": {"p1"}, "type": {models.HeartbeatTypeFile}}
+	aiFilters := map[string][]string{"project": {"p1"}, "type": {models.HeartbeatTypeApp}, "entity": {models.UnassignedAIAgentSessionEntity}}
+	f1 := &models.Heartbeat{Project: "p1", Language: "Go", Branch: "main", Time: models.CustomTime(start)}
+	f2 := &models.Heartbeat{Project: "p1", Language: "Python", Branch: "dev", Time: models.CustomTime(start.Add(4 * time.Minute))}
+	ai1 := &models.Heartbeat{ID: 1, User: suite.user, UserID: suite.user.ID, Project: "p1", Type: models.HeartbeatTypeApp, Category: models.HeartbeatCategoryAiCoding, Entity: "Claude 1", Hash: "h1", Time: models.CustomTime(start.Add(2 * time.Minute))}
+	ai2 := &models.Heartbeat{User: suite.user, UserID: suite.user.ID, Project: "p1", Type: models.HeartbeatTypeApp, Category: models.HeartbeatCategoryAiCoding, Entity: "Claude 2", Hash: "h2", Time: models.CustomTime(start.Add(5 * time.Minute))}
+	suite.HeartbeatRepository.On("GetLatestByUserWithin", suite.user.ID, fileFilters, start.Add(-8*time.Minute), start.Add(12*time.Minute)).Return(f2, nil).Once()
+	suite.HeartbeatRepository.On("GetLatestByUserWithin", suite.user.ID, aiFilters, start.Add(-8*time.Minute), start.Add(12*time.Minute)).Return((*models.Heartbeat)(nil), nil).Once()
+	suite.HeartbeatRepository.On("GetLatestByUserWithin", suite.user.ID, fileFilters, start.Add(-8*time.Minute), start.Add(2*time.Minute)).Return(f1, nil).Once()
+	suite.HeartbeatRepository.On("GetLatestByUserWithin", suite.user.ID, aiFilters, start.Add(-8*time.Minute), start.Add(2*time.Minute)).Return((*models.Heartbeat)(nil), nil).Once()
+	var inserted [][]*models.Heartbeat
+	suite.HeartbeatRepository.On("InsertBatch", mock.Anything).Run(func(args mock.Arguments) {
+		inserted = append(inserted, args.Get(0).([]*models.Heartbeat))
+	}).Return(nil)
+
+	suite.Require().NoError(suite.sut.InsertBatch([]*models.Heartbeat{ai1}))
+	suite.Require().NoError(suite.sut.InsertBatch([]*models.Heartbeat{ai2}))
+
+	suite.Require().Len(inserted, 2)
+	assert.Equal(suite.T(), "Go", inserted[0][0].Language)
+	assert.Equal(suite.T(), "main", inserted[0][0].Branch)
+	assert.Equal(suite.T(), "Python", inserted[1][0].Language)
+	assert.Equal(suite.T(), "dev", inserted[1][0].Branch)
+}
+
+func (suite *HeartbeatServiceTestSuite) TestHeartbeatService_Insert_UnresolvedAIHeartbeatDoesNotBecomeAnchor() {
+	start := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	suite.user.HeartbeatsTimeoutSec = 600
+	fileFilters := map[string][]string{"project": {"p1"}, "type": {models.HeartbeatTypeFile}}
+	aiFilters := map[string][]string{"project": {"p1"}, "type": {models.HeartbeatTypeApp}, "entity": {models.UnassignedAIAgentSessionEntity}}
+	ai1 := &models.Heartbeat{User: suite.user, UserID: suite.user.ID, Project: "p1", Type: models.HeartbeatTypeApp, Category: models.HeartbeatCategoryAiCoding, Entity: "Claude 1", Hash: "h1", Time: models.CustomTime(start.Add(2 * time.Second))}
+	file1 := &models.Heartbeat{User: suite.user, UserID: suite.user.ID, Project: "p1", Type: models.HeartbeatTypeFile, Language: "Go", Branch: "main", Hash: "h-file", Time: models.CustomTime(start)}
+	ai2 := &models.Heartbeat{User: suite.user, UserID: suite.user.ID, Project: "p1", Type: models.HeartbeatTypeApp, Category: models.HeartbeatCategoryAiCoding, Entity: "Claude 2", Hash: "h2", Time: models.CustomTime(start.Add(time.Minute))}
+
+	suite.HeartbeatRepository.On("GetLatestByUserWithin", suite.user.ID, fileFilters, start.Add(2*time.Second).Add(-10*time.Minute), start.Add(2*time.Second).Add(10*time.Minute)).Return((*models.Heartbeat)(nil), nil).Once()
+	suite.HeartbeatRepository.On("GetLatestByUserWithin", suite.user.ID, aiFilters, start.Add(2*time.Second).Add(-10*time.Minute), start.Add(2*time.Second).Add(10*time.Minute)).Return((*models.Heartbeat)(nil), nil).Once()
+	suite.HeartbeatRepository.On("GetLatestByUserWithin", suite.user.ID, fileFilters, start.Add(-9*time.Minute), start.Add(11*time.Minute)).Return(file1, nil).Once()
+	suite.HeartbeatRepository.On("GetLatestByUserWithin", suite.user.ID, aiFilters, start.Add(-9*time.Minute), start.Add(11*time.Minute)).Return(ai1, nil).Once()
+	suite.HeartbeatRepository.On("GetAllWithinByFilters", start.Add(-9*time.Minute), start.Add(11*time.Minute).Add(time.Second), &models.User{ID: suite.user.ID}, aiFilters).Return([]*models.Heartbeat{ai1}, nil).Once()
+	var inserted [][]*models.Heartbeat
+	suite.HeartbeatRepository.On("InsertBatch", mock.Anything).Run(func(args mock.Arguments) {
+		inserted = append(inserted, args.Get(0).([]*models.Heartbeat))
+	}).Return(nil)
+
+	suite.Require().NoError(suite.sut.InsertBatch([]*models.Heartbeat{ai1}))
+	cached := suite.sut.anchorCache.Get(AIAnchorKey{UserID: suite.user.ID, Project: "p1"})
+	suite.Require().NotNil(cached)
+	assert.False(suite.T(), cached.Value().Found)
+	assert.Empty(suite.T(), inserted[0][0].Language)
+	assert.Empty(suite.T(), inserted[0][0].Branch)
+
+	suite.Require().NoError(suite.sut.InsertBatch([]*models.Heartbeat{file1}))
+	suite.Require().NoError(suite.sut.InsertBatch([]*models.Heartbeat{ai2}))
+
+	suite.Require().Len(inserted, 3)
+	assert.Equal(suite.T(), "Go", inserted[2][0].Language)
+	assert.Equal(suite.T(), "main", inserted[2][0].Branch)
 }
 
 func (suite *HeartbeatServiceTestSuite) TestHeartbeatService_NormalizeAIHeartbeats() {

@@ -39,8 +39,9 @@ type AIAnchorKey struct {
 }
 
 type aiAnchorCacheValue struct {
-	Anchor AIAnchor
-	Found  bool // for "negative" / "no match" query caching
+	Anchor     AIAnchor
+	Found      bool      // for "negative" / "no match" query caching
+	ValidUntil time.Time // latest point in time up to which anchr is known to be the latest anchor
 }
 
 type HeartbeatService struct {
@@ -179,7 +180,7 @@ func (srv *HeartbeatService) NormalizeAIHeartbeats(user *models.User, from, to t
 
 	anchors := make(map[string]AIAnchor)
 	for _, hb := range seedRows {
-		if hb.Type != models.HeartbeatTypeFile && !hb.IsNormalizedAIHeartbeat() {
+		if !isAIAnchorCandidate(hb) {
 			continue
 		}
 		if shouldReplaceAnchor(anchors[hb.Project], hb) {
@@ -695,17 +696,16 @@ func (srv *HeartbeatService) normalizeAIHeartbeats(heartbeats []*models.Heartbea
 			}
 
 			anchor, ok := localAnchors[hb.Project]
-			if !isValidAIAnchor(anchor, hb.Time.T(), timeout) {
-				anchor, ok = srv.resolveAIAnchor(userID, hb.Project, hb.Time.T(), timeout) // "global" (out-of-batch) anchors
-				if ok {
-					localAnchors[hb.Project] = anchor // local now not actually "local" anymore
-				}
+			ok = ok && isValidAIAnchor(anchor, hb.Time.T(), timeout)
+			if resolved, resolvedOk := srv.resolveAIAnchor(userID, hb.Project, hb.Time.T(), timeout); resolvedOk && (!ok || resolved.Time.After(anchor.Time)) {
+				anchor, ok = resolved, true
+				localAnchors[hb.Project] = anchor // local now not actually "local" anymore
 			}
 
 			hbNew := reattributeAIHeartbeat(hb, anchor, ok, timeout)
 			result[i] = hbNew
 			// normalized AI heartbeats can also become anchors, chaining / "bridging" metadata through the session
-			if shouldReplaceAnchor(localAnchors[hbNew.Project], hbNew) {
+			if isAIAnchorCandidate(hbNew) && shouldReplaceAnchor(localAnchors[hbNew.Project], hbNew) {
 				localAnchors[hbNew.Project] = mapAnchorFromHeartbeat(hbNew)
 			}
 		}
@@ -725,29 +725,41 @@ func (srv *HeartbeatService) resolveAIAnchor(userID, project string, at time.Tim
 	if item := srv.anchorCache.Get(key); item != nil {
 		cached := item.Value()
 		if !cached.Found {
-			if !at.Before(cached.Anchor.Time) {
+			if !at.Before(cached.Anchor.Time) && !at.After(cached.ValidUntil) {
 				return AIAnchor{}, false // cached empty query
 			}
-		} else if isValidAIAnchor(cached.Anchor, at, timeout) {
+		} else if isValidAIAnchor(cached.Anchor, at, timeout) && !at.After(cached.ValidUntil) {
 			return cached.Anchor, true
 		}
 	}
 
-	hb, err := srv.fetchLatestAIAnchor(userID, project, at.Add(-timeout), at)
+	horizon := at.Add(timeout) // know the latest anchor up to the point where the resolved anchor would expire
+	hb, err := srv.fetchLatestAIAnchor(userID, project, at.Add(-timeout), horizon)
 	if err != nil {
 		slog.Error("failed to fetch latest anchor for AI heartbeat normalization", "error", err, "user_id", userID, "project", project)
 		return AIAnchor{}, false
 	}
 	if hb == nil {
 		if item := srv.anchorCache.Get(key); item == nil || (!item.Value().Found && !at.Before(item.Value().Anchor.Time)) {
-			srv.anchorCache.Set(key, aiAnchorCacheValue{Anchor: AIAnchor{Time: at}}, aiAnchorCacheNegativeTtl) // cache negative result for a short period to prevent repeated db lookups
+			srv.anchorCache.Set(key, aiAnchorCacheValue{Anchor: AIAnchor{Time: at}, ValidUntil: horizon}, aiAnchorCacheNegativeTtl) // cache negative result for a short period to prevent repeated db lookups
 		}
 		return AIAnchor{}, false
 	}
 
 	anchor := mapAnchorFromHeartbeat(hb)
 	if item := srv.anchorCache.Get(key); item == nil || !item.Value().Found || !item.Value().Anchor.Time.After(anchor.Time) {
-		srv.anchorCache.Set(key, aiAnchorCacheValue{Anchor: anchor, Found: true}, aiAnchorCacheTTl)
+		srv.anchorCache.Set(key, aiAnchorCacheValue{Anchor: anchor, Found: true, ValidUntil: horizon}, aiAnchorCacheTTl)
+	}
+	if anchor.Time.After(at) {
+		histHb, err := srv.fetchLatestAIAnchor(userID, project, at.Add(-timeout), at)
+		if err != nil {
+			slog.Error("failed to fetch latest anchor for AI heartbeat normalization", "error", err, "user_id", userID, "project", project)
+			return AIAnchor{}, false
+		}
+		if histHb == nil {
+			return AIAnchor{}, false
+		}
+		return mapAnchorFromHeartbeat(histHb), true
 	}
 	return anchor, true
 }
@@ -763,13 +775,29 @@ func (srv *HeartbeatService) fetchLatestAIAnchor(userID, project string, from, t
 	}
 
 	// find already normalized ai app heartbeat from a previous run (-> can contribute to the chain too)
-	aiHb, err := srv.repository.GetLatestByUserWithin(userID, map[string][]string{
+	aiFilters := map[string][]string{
 		"project": {project},
 		"type":    {models.HeartbeatTypeApp},
 		"entity":  {models.UnassignedAIAgentSessionEntity},
-	}, from, to)
+	}
+	aiHb, err := srv.repository.GetLatestByUserWithin(userID, aiFilters, from, to)
 	if err != nil {
 		return nil, err
+	}
+	if aiHb != nil && aiHb.Language == "" && aiHb.Branch == "" {
+		candidates, err := srv.repository.GetAllWithinByFilters(from, to.Add(time.Second), &models.User{ID: userID}, aiFilters)
+		if err != nil {
+			return nil, err
+		}
+		aiHb = nil
+		for _, candidate := range candidates {
+			if candidate.Time.T().After(to) || !isAIAnchorCandidate(candidate) {
+				continue
+			}
+			if aiHb == nil || compareHeartbeat(aiHb, candidate) {
+				aiHb = candidate
+			}
+		}
 	}
 
 	if fileHb == nil {
@@ -784,13 +812,22 @@ func (srv *HeartbeatService) fetchLatestAIAnchor(userID, project string, from, t
 // cacheAIAnchors stores anchors seen or resolved during a normalization run after the corresponding heartbeats were persisted successfully
 func (srv *HeartbeatService) cacheAIAnchors(anchors map[AIAnchorKey]AIAnchor) {
 	for key, anchor := range anchors {
+		if anchor.Language == "" && anchor.Branch == "" {
+			continue
+		}
+		validThrough := anchor.Time
 		if item := srv.anchorCache.Get(key); item != nil {
 			v := item.Value()
-			if v.Found && !anchor.Time.After(v.Anchor.Time) {
-				continue
+			if v.Found {
+				if !anchor.Time.After(v.Anchor.Time) {
+					continue
+				}
+				if !v.ValidUntil.IsZero() && !anchor.Time.After(v.ValidUntil) {
+					validThrough = v.ValidUntil
+				}
 			}
 		}
-		srv.anchorCache.Set(key, aiAnchorCacheValue{Anchor: anchor, Found: true}, aiAnchorCacheTTl)
+		srv.anchorCache.Set(key, aiAnchorCacheValue{Anchor: anchor, Found: true, ValidUntil: validThrough}, aiAnchorCacheTTl)
 	}
 }
 
@@ -813,7 +850,7 @@ func ReattributeAIHeartbeats(hbs []*models.Heartbeat, seedAnchors map[string]AIA
 			ok = ok && isValidAIAnchor(anchor, hb.Time.T(), timeout)
 			normalized := reattributeAIHeartbeat(hb, anchor, ok, timeout)
 			result[i] = normalized
-			if shouldReplaceAnchor(anchors[normalized.Project], normalized) {
+			if isAIAnchorCandidate(normalized) && shouldReplaceAnchor(anchors[normalized.Project], normalized) {
 				anchors[normalized.Project] = mapAnchorFromHeartbeat(normalized)
 			}
 		} else {
@@ -858,6 +895,13 @@ func compareHeartbeat(a, b *models.Heartbeat) bool {
 
 func mapAnchorFromHeartbeat(hb *models.Heartbeat) AIAnchor {
 	return AIAnchor{Time: hb.Time.T(), Language: hb.Language, Branch: hb.Branch}
+}
+
+func isAIAnchorCandidate(hb *models.Heartbeat) bool {
+	if hb.Type == models.HeartbeatTypeFile {
+		return true
+	}
+	return hb.IsNormalizedAIHeartbeat() && (hb.Language != "" || hb.Branch != "")
 }
 
 func shouldReplaceAnchor(current AIAnchor, hb *models.Heartbeat) bool {
