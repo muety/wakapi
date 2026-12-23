@@ -17,6 +17,11 @@ import (
 	"github.com/muety/wakapi/services"
 )
 
+const (
+	badgeCacheTTL      = time.Hour
+	badgeCacheCapacity = 1000
+)
+
 type BadgeHandler struct {
 	config      *conf.Config
 	userSrvc    services.IUserService
@@ -26,7 +31,8 @@ type BadgeHandler struct {
 
 func NewBadgeHandler(summaryService services.ISummaryService, userService services.IUserService) *BadgeHandler {
 	cache := ttlcache.New[string, *v1.BadgeData](
-		ttlcache.WithTTL[string, *v1.BadgeData](time.Hour),
+		ttlcache.WithTTL[string, *v1.BadgeData](badgeCacheTTL),
+		ttlcache.WithCapacity[string, *v1.BadgeData](badgeCacheCapacity),
 		ttlcache.WithDisableTouchOnHit[string, *v1.BadgeData](),
 	)
 	go cache.Start()
@@ -90,7 +96,7 @@ func (h *BadgeHandler) Get(w http.ResponseWriter, r *http.Request) {
 	}
 
 	vm := v1.NewBadgeDataFrom(summary)
-	h.cache.Set(cacheKey, vm, ttlcache.DefaultTTL)
+	h.cache.Set(cacheKey, vm, badgeCacheTTL)
 	helpers.RespondJSON(w, r, http.StatusOK, vm)
 }
 

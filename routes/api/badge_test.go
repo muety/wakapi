@@ -122,6 +122,41 @@ func TestBadgeHandler_Get(t *testing.T) {
 	})
 }
 
+func TestBadgeHandler_Get_CacheIgnoresQuery(t *testing.T) {
+	config.Set(config.Empty())
+
+	userServiceMock := new(mocks.UserServiceMock)
+	userServiceMock.On("GetUserById", "user1").Return(&user1, nil)
+
+	summaryServiceMock := new(mocks.SummaryServiceMock)
+	summaryServiceMock.On("Aliased", mock.AnythingOfType("time.Time"), mock.AnythingOfType("time.Time"), &user1, mock.AnythingOfType("types.SummaryRetriever"), mock.AnythingOfType("*models.Filters"), mock.AnythingOfType("*time.Duration"), mock.Anything).Return(&summary1, nil).Once()
+
+	badgeHandler := NewBadgeHandler(userServiceMock, summaryServiceMock)
+
+	request := func(query string) (int, string) {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/api/badge/{user}/interval:week/language:go"+query, nil)
+		req = routes.WithUrlParam(req, "user", "user1")
+		badgeHandler.Get(rec, req)
+		res := rec.Result()
+		defer res.Body.Close()
+		data, _ := io.ReadAll(res.Body)
+		return res.StatusCode, string(data)
+	}
+
+	status1, body1 := request("?x=1&pad=AAAA")
+	status2, body2 := request("?x=2&pad=BBBB")
+	status3, body3 := request("?label=custom&color=blue")
+
+	assert.Equal(t, http.StatusOK, status1)
+	assert.Equal(t, http.StatusOK, status2)
+	assert.Equal(t, http.StatusOK, status3)
+	assert.Equal(t, body1, body2)
+	assert.NotEqual(t, body1, body3)
+	assert.Contains(t, body3, "custom")
+	summaryServiceMock.AssertNumberOfCalls(t, "Aliased", 1)
+}
+
 func TestBadgeHandler_EntityPattern(t *testing.T) {
 	type test struct {
 		test string
