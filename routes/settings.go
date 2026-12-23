@@ -1012,7 +1012,10 @@ func (h *SettingsHandler) actionImportWakatime(w http.ResponseWriter, r *http.Re
 			Value: time.Now().Format(time.RFC822),
 		})
 
-		count := 0
+		var (
+			count                    int
+			minImported, maxImported time.Time
+		)
 		batch := make([]*models.Heartbeat, 0, h.config.App.ImportBatchSize)
 
 		insert := func(batch []*models.Heartbeat) {
@@ -1023,6 +1026,13 @@ func (h *SettingsHandler) actionImportWakatime(w http.ResponseWriter, r *http.Re
 
 		for hb := range stream {
 			count++
+			t := hb.Time.T()
+			if minImported.IsZero() || t.Before(minImported) {
+				minImported = t
+			}
+			if maxImported.IsZero() || t.After(maxImported) {
+				maxImported = t
+			}
 			batch = append(batch, hb)
 
 			if len(batch) == h.config.App.ImportBatchSize {
@@ -1037,16 +1047,7 @@ func (h *SettingsHandler) actionImportWakatime(w http.ResponseWriter, r *http.Re
 		countAfter, _ := h.heartbeatSrvc.CountByUser(user)
 		slog.Info("downloaded heartbeats for user", "count", count, "userID", user.ID, "importedCount", countAfter-countBefore)
 
-		if h.tryLockAggregation(user.ID) {
-			func(user *models.User, r *http.Request) {
-				defer h.toggleAggregationLock(user.ID, false)
-				if err := h.regenerateSummaries(user); err != nil {
-					conf.Log().Request(r).Error("failed to regenerate summaries for user", "userID", user.ID, "error", err)
-				}
-			}(user, r)
-		} else {
-			conf.Log().Request(r).Warn("summary regeneration already in progress after import", "userID", user.ID)
-		}
+		h.finalizeImport(user, r, minImported, maxImported)
 
 		if !user.HasData {
 			user.HasData = true
@@ -1247,6 +1248,27 @@ func (h *SettingsHandler) regenerateSummaries(user *models.User) error {
 	}
 
 	return nil
+}
+
+func (h *SettingsHandler) finalizeImport(user *models.User, r *http.Request, minImported, maxImported time.Time) {
+	if !h.tryLockAggregation(user.ID) {
+		conf.Log().Request(r).Warn("summary regeneration already in progress after import", "userID", user.ID)
+		return
+	}
+	defer h.toggleAggregationLock(user.ID, false)
+
+	if !minImported.IsZero() {
+		changed, err := h.heartbeatSrvc.NormalizeAIHeartbeats(user, minImported, maxImported.Add(time.Millisecond))
+		if err != nil {
+			conf.Log().Request(r).Error("failed to normalize imported AI heartbeats", "userID", user.ID, "error", err)
+		} else if changed > 0 {
+			slog.Info("normalized imported AI heartbeats", "userID", user.ID, "count", changed)
+		}
+	}
+
+	if err := h.regenerateSummaries(user); err != nil {
+		conf.Log().Request(r).Error("failed to regenerate summaries for user", "userID", user.ID, "error", err)
+	}
 }
 
 func (h *SettingsHandler) actionAddApiKey(w http.ResponseWriter, r *http.Request) actionResult {

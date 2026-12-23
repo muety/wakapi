@@ -110,6 +110,45 @@ func (suite *HeartbeatRepositoryTestSuite) TestGetLatestByFiltersRespectsCutoff(
 	suite.Equal("expired", latest.Project)
 }
 
+func (suite *HeartbeatRepositoryTestSuite) TestUpdateColumnsBatch() {
+	created := suite.TestStartTime.Add(5 * time.Hour)
+	hb := &models.Heartbeat{
+		UserID:        suite.TestUser.ID,
+		Entity:        "Claude 123",
+		Project:       "p1",
+		Type:          models.HeartbeatTypeApp,
+		Category:      models.HeartbeatCategoryAiCoding,
+		Language:      "Go",
+		Branch:        "main",
+		AIInputTokens: 42,
+		Origin:        models.HeartbeatOriginWakatime,
+		Time:          models.CustomTime(created),
+		CreatedAt:     models.CustomTime(created),
+	}
+	hb.Hashed()
+	suite.Require().NoError(suite.TestDb.Create(hb).Error)
+	suite.T().Cleanup(func() { suite.NoError(suite.TestDb.Delete(hb).Error) })
+
+	update := *hb
+	update.Entity = models.UnassignedAIAgentSessionEntity
+	update.Language = "Rust"
+	update.Branch = ""
+
+	repo := NewHeartbeatRepository(suite.TestDb)
+	suite.Require().NoError(repo.UpdateColumnsBatch([]*models.Heartbeat{&update}, "entity", "language", "branch"))
+
+	var loaded models.Heartbeat
+	suite.Require().NoError(suite.TestDb.First(&loaded, hb.ID).Error)
+	assert.Equal(suite.T(), models.UnassignedAIAgentSessionEntity, loaded.Entity)
+	assert.Equal(suite.T(), "Rust", loaded.Language)
+	assert.Equal(suite.T(), "", loaded.Branch)
+	assert.Equal(suite.T(), hb.Hash, loaded.Hash)
+	assert.True(suite.T(), hb.CreatedAt.T().Equal(loaded.CreatedAt.T()))
+	assert.Equal(suite.T(), hb.AIInputTokens, loaded.AIInputTokens)
+	assert.Equal(suite.T(), hb.Origin, loaded.Origin)
+	assert.Equal(suite.T(), hb.Project, loaded.Project)
+}
+
 func (suite *HeartbeatRepositoryTestSuite) TestGetLatestByUserWithin() {
 	now := suite.TestStartTime.Add(2 * time.Hour)
 	rows := []*models.Heartbeat{

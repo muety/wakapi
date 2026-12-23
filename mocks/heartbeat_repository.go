@@ -17,6 +17,11 @@ func (m *HeartbeatRepositoryMock) InsertBatch(h []*models.Heartbeat) error {
 	return args.Error(0)
 }
 
+func (m *HeartbeatRepositoryMock) UpdateColumnsBatch(h []*models.Heartbeat, columns ...string) error {
+	args := m.Called(h, columns)
+	return args.Error(0)
+}
+
 func (m *HeartbeatRepositoryMock) GetAll() ([]*models.Heartbeat, error) {
 	args := m.Called()
 	if args.Get(0) != nil {

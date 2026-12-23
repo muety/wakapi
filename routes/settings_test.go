@@ -9,11 +9,13 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/gorilla/securecookie"
 	"github.com/muety/wakapi/config"
 	"github.com/muety/wakapi/mocks"
 	"github.com/muety/wakapi/models"
+	"github.com/muety/wakapi/models/types"
 	routeutils "github.com/muety/wakapi/routes/utils"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/suite"
@@ -140,6 +142,44 @@ func (suite *SettingsHandlerTestSuite) TestSettingsHandler_ActionRegenerateSumma
 	result := suite.Sut.actionRegenerateSummaries(w, req)
 	suite.Equal(http.StatusConflict, result.code)
 	suite.Contains(result.error, "already in progress")
+}
+
+func (suite *SettingsHandlerTestSuite) TestSettingsHandler_FinalizeImport_NormalizesBeforeRegeneration() {
+	user := &models.User{ID: "import_user"}
+	minImported := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	maxImported := minImported.Add(time.Hour)
+
+	var calls []string
+	suite.HeartbeatService.
+		On("NormalizeAIHeartbeats", user, minImported, maxImported.Add(time.Millisecond)).
+		Run(func(args mock.Arguments) { calls = append(calls, "normalize") }).
+		Return(1, nil).Once()
+	suite.SummaryService.
+		On("DeleteByUser", user.ID).
+		Run(func(args mock.Arguments) { calls = append(calls, "regenerate") }).
+		Return(nil).Once()
+	suite.AggregationService.
+		On("AggregateSummaries", mock.Anything, types.DurationsRegenerationFull).
+		Return(nil).Once()
+
+	suite.Sut.finalizeImport(user, httptest.NewRequest(http.MethodPost, "/settings", nil), minImported, maxImported)
+
+	suite.Equal([]string{"normalize", "regenerate"}, calls)
+	suite.HeartbeatService.AssertExpectations(suite.T())
+	suite.SummaryService.AssertExpectations(suite.T())
+	suite.AggregationService.AssertExpectations(suite.T())
+}
+
+func (suite *SettingsHandlerTestSuite) TestSettingsHandler_FinalizeImport_SkipsNormalizationWithoutHeartbeats() {
+	user := &models.User{ID: "import_user"}
+	suite.SummaryService.On("DeleteByUser", user.ID).Return(nil).Once()
+	suite.AggregationService.On("AggregateSummaries", mock.Anything, types.DurationsRegenerationFull).Return(nil).Once()
+
+	suite.Sut.finalizeImport(user, httptest.NewRequest(http.MethodPost, "/settings", nil), time.Time{}, time.Time{})
+
+	suite.HeartbeatService.AssertNotCalled(suite.T(), "NormalizeAIHeartbeats", mock.Anything, mock.Anything, mock.Anything)
+	suite.SummaryService.AssertExpectations(suite.T())
+	suite.AggregationService.AssertExpectations(suite.T())
 }
 
 func (suite *SettingsHandlerTestSuite) TestSettingsHandler_ActionSetWakatimeApiKey_DoesNotFollowRedirects() {

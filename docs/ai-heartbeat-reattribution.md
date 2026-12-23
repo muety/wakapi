@@ -175,29 +175,92 @@ Purpose: WakaTime/Wakapi importers stream heartbeats in batches (legacy heartbea
   // NormalizeAIHeartbeats normalizes existing (app, ai coding) heartbeats of a user
   // in [from, to) using forward-fill anchors, updating only changed rows.
   // Returns the number of changed heartbeats.
+  //
+  // Side effect: invalidates/refreshes affected heartbeat caches for the user.
   func (srv *HeartbeatService) NormalizeAIHeartbeats(user *models.User, from, to time.Time) (int, error)
   ```
-- Implementation reuses the same pure normalization helper and timeout/forward-fill semantics as Phase 1:
-  - Process the range in bounded chronological chunks (e.g. 24h) using keyset/time-ordered queries; carry the per-project anchor map across chunks and seed the first chunk with the latest anchors from `[from - timeout, from)` per project (or fetch candidate anchors in that overlap window).
-  - Fetch only anchor/AI candidate rows (`type = file OR AI heartbeat`) in chronological `(time, id)` order to bound memory/work; do not update while iterating an open result set (materialize chunks, then update).
-  - Stamp entity always; fill empty language/branch only; preserve `Hash`, timestamps, AI fields, and all other columns.
-- Repository: add a batch update method that updates **explicit columns only**: `entity`, `language`, `branch`. Do not use `Save()` and do not modify `hash`, `created_at`, AI fields, etc. Update in chunks/transactions.
+- Guard clauses: return `0, nil` if `user == nil` or `!to.After(from)`. Resolve the timeout via `user.HeartbeatsTimeout()` with a safe fallback to `models.DefaultHeartbeatsTimeout`.
+- Reuse the same pure normalization helper (`ReattributeAIHeartbeats`) and timeout/forward-fill semantics as Phase 1. Extend its deterministic ordering (and the seed ordering below) to `(time ASC, file-before-AI, id ASC)`.
+- **Seeding the overlap window (private implementation detail):**
+  - Fetch the overlap window `[from - timeout, from)` with the generic repository query described in §4.2.
+  - Sort rows chronologically with file-before-AI tie-breaking and build a per-project anchor map, including only rows that are valid anchors: `type == file` or already normalized AI heartbeats (`IsNormalizedAIHeartbeat()`). Unnormalized legacy AI rows in the overlap window must neither be rewritten nor used as anchors.
+  - Keep this as a private helper/loop inside `NormalizeAIHeartbeats`; do not export a separate `SeedAIAnchors` API.
+  - Do not simply include the overlap window in the update pass: that would allow legacy unnormalized AI rows to act as anchors and would rewrite rows outside `[from, to)`.
+- **Chunked processing of `[from, to)`:**
+  - Iterate the range in bounded 24h time chunks (`aiNormalizationChunkSize = 24 * time.Hour`) with a simple half-open `[chunkFrom, chunkTo)` loop (no generator needed). This keeps equal-timestamp rows together, avoiding split tie-breaking across chunks.
+  - Fetch candidates via the generic repository query, run `ReattributeAIHeartbeats(chunk, anchors, timeout)`, and carry the returned anchor map across chunks so forward-fill chains across chunk boundaries.
+  - Materialize each chunk before updating (no updating while iterating an open result set). Compare normalized rows against originals by ID and collect only changed AI heartbeats within `[from, to)` (where `Entity`, `Language`, or `Branch` differs).
+  - Persist changed rows by updating **explicit columns only**: `entity`, `language`, `branch`.
+  - Preserve `Hash`, timestamps, AI fields, non-empty language/branch values, and all other columns.
+  - On repository error, stop and return the partial count plus error; rows remain idempotent on retry.
 - Idempotent: a second run changes no rows.
-- Invalidate/refresh HeartbeatService's own affected caches for the user (`entity_set_*`, latest-heartbeat caches, and any running anchor-cache entries that could be stale) after persisting changes, because these rows were inserted with pre-normalization values shortly before. The method should document this side effect.
+- **Cache invalidation** (after persisting changes, including on partial failure once writes may have happened):
+  - `entity_set_*` caches for summary types language, branch, and entity;
+  - latest heartbeat user cache and latest heartbeat project caches for touched projects;
+  - running anchor-cache entries (`AIAnchorKey{UserID, Project}`) for touched projects.
+  - Document this side effect in the method comment. Counts and first/last-user caches are unaffected because timestamps and row counts do not change.
 
-### 4.2 Import flow integration
+### 4.2 Repository and performance
 
-- In `routes/settings.go` import handler (`actionImport`), track the earliest and latest `hb.Time` streamed during the import.
-- After all import batches are inserted and **before** calling the existing `h.regenerateSummaries(user)` (inside the existing `tryLockAggregation` flow), call `heartbeatSrvc.NormalizeAIHeartbeats(user, minImported, maxImported)`; skip if no heartbeats were imported.
+- The notion of an "AI heartbeat" stays in the service layer; repository methods must remain generic.
+- **No new candidate query method is required.** Reuse the existing generic `GetAllWithinByFilters()` with:
+  ```go
+  map[string][]string{
+      "type": {models.HeartbeatTypeFile, models.HeartbeatTypeApp},
+  }
+  ```
+  - This fetches file and app heartbeats for the user in half-open `[from, to)`, ordered by time.
+  - The service filters/normalizes only AI heartbeats; non-AI app rows are ignored.
+  - Query cost is bounded by the user's heartbeats within each 24h chunk, and `idx_time_user_project_lang` supports the user/time range seek. The extra `type IN` residual filter barely reduces rows (most rows are file heartbeats) and does not justify a new index or AI-specific SQL.
+  - If profiling later shows the generic query or chunk count is a bottleneck, optimize with a generic OR-filter query rather than leaking AI semantics into the repository.
+- Add one generic batch update method to `repositories/heartbeat.go` (and expose through `repositories.IHeartbeatRepository` and mocks):
+  ```go
+  // UpdateColumnsBatch updates only the explicitly listed columns for the given
+  // heartbeats, keyed by (id, user_id). Other columns remain untouched.
+  func (r *HeartbeatRepository) UpdateColumnsBatch(heartbeats []*models.Heartbeat, columns ...string) error
+  ```
+  - Chunk rows with `slice.Chunk` (already used in `repositories/base.go`; suitable: preserves order, creates fresh sub-slices, handles non-positive sizes) and wrap each chunk in a transaction.
+  - Update each row by `(id, user_id)` using `Select(columns).Updates(hb)` or an explicit map built from the requested columns; never use `Save()`.
+  - Ensure selected zero-value fields (e.g. empty strings) are written; verify in a repository test.
+  - Service call: `UpdateColumnsBatch(changed, "entity", "language", "branch")`.
+
+### 4.3 Prerequisite: make insert-time entity cache updates synchronous
+
+- Currently `Insert`/`InsertBatch` call `go srv.updateEntityUserCacheByHeartbeat(hb)`, and `updateEntityUserCacheByHeartbeat` spawns another goroutine per field. During imports, these can still run after `InsertBatch` returns and re-add pre-normalized entity/language/branch values after post-import cache invalidation.
+- Make these updates synchronous:
+  - remove the outer `go` in `Insert` / `InsertBatch`;
+  - remove the inner per-field `go`s in `updateEntityUserCacheByHeartbeat`.
+- Performance impact is negligible and likely positive: each heartbeat only does in-memory `ttlcache.Get` calls plus short guarded set updates when cache entries exist; this is tiny compared to DB insertion and removes ten goroutines per heartbeat.
+- Keep `go srv.notifyBatch(...)` unchanged.
+
+### 4.4 Import flow integration
+
+- In `routes/settings.go` import handler (`actionImportWakatime`), track the earliest and latest `hb.Time` streamed during the import using the zero values of `minImported` / `maxImported` (no separate `importedAny` flag):
+  ```go
+  if minImported.IsZero() || t.Before(minImported) {
+      minImported = t
+  }
+  if maxImported.IsZero() || t.After(maxImported) {
+      maxImported = t
+  }
+  ```
+  Skip normalization when `minImported.IsZero()`.
+- Extract the post-import handling into a small testable helper, e.g. `finalizeImport(user, r, minImported, maxImported)`.
+- After all import batches are inserted and **before** calling the existing `h.regenerateSummaries(user)` (inside the existing `tryLockAggregation` flow), call:
+  ```go
+  h.heartbeatSrvc.NormalizeAIHeartbeats(user, minImported, maxImported.Add(time.Millisecond))
+  ```
+  Use `+1ms` because `CustomTime` stores millisecond precision and the range is half-open `[from, to)`. Log an error and continue to summary regeneration if normalization fails (matching existing import failure behavior); otherwise log the changed count.
 - `regenerateSummaries` already clears summaries and fully regenerates durations, and the server's import flow locks aggregation, so no new event-bus rewrite event is needed for imports. The batch method's own heartbeat cache invalidation covers the insert-time cache updates made with pre-normalized values.
 - Works regardless of import stream order and covers both WakaTime and Wakapi-to-Wakapi/raw imports.
 
-### 4.3 Phase 2 tests
+### 4.5 Phase 2 tests
 
-Keep tests minimal.
+Keep tests minimal — cover the core mechanism only.
 
-- Batch method: out-of-order/imported rows normalized in chronological order using a seed anchor; only `entity`/`language`/`branch` updated; rerun is a no-op.
-- Import flow: normalization is invoked before `regenerateSummaries`.
+- Repository: one `UpdateColumnsBatch` test verifies only the requested columns change (including writing an empty string) while `hash`, timestamps, and AI fields remain untouched.
+- Service: one `NormalizeAIHeartbeats` test covering the core flow — seed anchor from the overlap window, out-of-order rows in `[from, to)`, only changed AI rows persisted with normalized fields, returned count, and relevant cache invalidation. Existing pure-helper tests cover forward-fill/chaining/hash preservation.
+- Routes: one focused `finalizeImport` test verifies normalization is called with `maxImported + 1ms` before summary regeneration when heartbeats were imported, and skipped when timestamps are zero.
 
 ---
 
@@ -248,7 +311,7 @@ Purpose: normalize pre-existing legacy `(app, ai coding)` rows (session-ID entit
 |---|---|
 | Constants/helpers | `models/heartbeat.go` |
 | Pure normalization helper | `services/heartbeat.go` |
-| Anchor query + batch column update | `repositories/heartbeat.go`, `repositories/repositories.go`, mocks |
+| Anchor query (Phase 1) + generic batch column update (Phase 2) | `repositories/heartbeat.go`, `repositories/repositories.go`, mocks |
 | Live normalization, anchor cache, batch normalizer, cache invalidation | `services/heartbeat.go`, `services/services.go`, mocks |
 | Duration inclusion and merge comment | `services/duration.go` |
 | Import integration | `routes/settings.go` |
@@ -268,3 +331,7 @@ Purpose: normalize pre-existing legacy `(app, ai coding)` rows (session-ID entit
 | 2026-12-21 | Keep legacy session-ID rows excluded via Go-side filter (`entity != constant`, see #999); new normalized rows count in durations again. |
 | 2026-12-21 | Live path uses running per-(user, project) anchor cache with short-TTL negative caching and DB fallback on misses/invalid hits. |
 | 2026-12-21 | Imports are normalized in a separate post-import batch pass before the existing `regenerateSummaries`; historical backfill is a separate synchronous startup migration followed by manual summary/duration regeneration. |
+| 2026-12-23 | Phase 2 repository stays generic: reuse `GetAllWithinByFilters` with file/app type filter and add generic `UpdateColumnsBatch(heartbeats, columns...)`; AI semantics remain in the service layer. |
+| 2026-12-23 | Phase 2 seeding is a private detail of `NormalizeAIHeartbeats` (overlap window anchors) rather than an exported helper; chunk processing uses a plain 24h time-window loop and `slice.Chunk` only for repository batch updates. |
+| 2026-12-23 | Phase 2 makes insert-time entity cache updates synchronous to avoid racing post-import invalidation; the in-memory operations are cheap compared to DB inserts. |
+| 2026-12-23 | Phase 2 import range tracking reuses zero-value `minImported`/`maxImported` timestamps; tests cover only the core update, normalization, and import-ordering behavior. |

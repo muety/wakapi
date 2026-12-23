@@ -31,6 +31,7 @@ type IAliasRepository interface {
 type IHeartbeatRepository interface {
 	IBaseRepository
 	InsertBatch([]*models.Heartbeat) error
+	UpdateColumnsBatch([]*models.Heartbeat, ...string) error
 	GetAll() ([]*models.Heartbeat, error)
 	GetWithin(time.Time, time.Time, *models.User) ([]*models.Heartbeat, error)
 	GetAllWithinByFilters(time.Time, time.Time, *models.User, map[string][]string) ([]*models.Heartbeat, error)

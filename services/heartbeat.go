@@ -21,6 +21,7 @@ import (
 const (
 	aiAnchorCacheTTl         = 24 * time.Hour
 	aiAnchorCacheNegativeTtl = time.Minute
+	aiNormalizationChunkSize = 24 * time.Hour
 )
 
 // AIAnchor is the last seen file (or already normalized AI) heartbeat metadata for a project.
@@ -149,6 +150,100 @@ func (srv *HeartbeatService) InsertBatch(heartbeats []*models.Heartbeat) error {
 		go srv.notifyBatch(normalizedHeartbeats)
 	}
 	return err
+}
+
+// NormalizeAIHeartbeats normalizes existing (app, ai coding) heartbeats of a user in the given range using forward-fill "anchors" (actual file heartbeats or "rewritten" former ai heartbeats)
+// Updates only changed rows and returns number of changed heartbeats
+func (srv *HeartbeatService) NormalizeAIHeartbeats(user *models.User, from, to time.Time) (int, error) {
+	if user == nil || !to.After(from) {
+		return 0, nil
+	}
+
+	timeout := user.HeartbeatsTimeout()
+	if timeout <= 0 {
+		timeout = models.DefaultHeartbeatsTimeout
+	}
+
+	candidateFilter := map[string][]string{
+		"type": {models.HeartbeatTypeFile, models.HeartbeatTypeApp},
+	}
+
+	// seed anchors from the overlap window before the normalization range
+	seedRows, err := srv.repository.GetAllWithinByFilters(from.Add(-timeout), from, user, candidateFilter)
+	if err != nil {
+		return 0, err
+	}
+	sort.SliceStable(seedRows, func(i, j int) bool {
+		return compareHeartbeat(seedRows[i], seedRows[j])
+	})
+
+	anchors := make(map[string]AIAnchor)
+	for _, hb := range seedRows {
+		if hb.Type != models.HeartbeatTypeFile && !hb.IsNormalizedAIHeartbeat() {
+			continue
+		}
+		if shouldReplaceAnchor(anchors[hb.Project], hb) {
+			anchors[hb.Project] = mapAnchorFromHeartbeat(hb)
+		}
+	}
+
+	changedTotal := 0
+	touchedProjects := make(map[string]struct{})
+	defer func() {
+		if len(touchedProjects) > 0 {
+			srv.invalidateNormalizationCaches(user.ID, touchedProjects)
+		}
+	}()
+
+	for chunkFrom := from; chunkFrom.Before(to); {
+		chunkTo := chunkFrom.Add(aiNormalizationChunkSize)
+		if chunkTo.After(to) {
+			chunkTo = to
+		}
+
+		candidates, err := srv.repository.GetAllWithinByFilters(chunkFrom, chunkTo, user, candidateFilter)
+		if err != nil {
+			return changedTotal, err
+		}
+
+		if len(candidates) > 0 {
+			normalized, nextAnchors := ReattributeAIHeartbeats(candidates, anchors, timeout)
+			anchors = nextAnchors
+
+			originalByID := make(map[uint64]*models.Heartbeat, len(candidates))
+			for _, hb := range candidates {
+				originalByID[hb.ID] = hb
+			}
+
+			changed := make([]*models.Heartbeat, 0)
+			for _, hb := range normalized {
+				if !hb.IsAIHeartbeat() {
+					continue
+				}
+				touchedProjects[hb.Project] = struct{}{}
+
+				original, ok := originalByID[hb.ID]
+				if !ok {
+					continue
+				}
+				if original.Entity == hb.Entity && original.Language == hb.Language && original.Branch == hb.Branch {
+					continue
+				}
+				changed = append(changed, hb)
+			}
+
+			if len(changed) > 0 {
+				if err := srv.repository.UpdateColumnsBatch(changed, "entity", "language", "branch"); err != nil {
+					return changedTotal, err
+				}
+				changedTotal += len(changed)
+			}
+		}
+
+		chunkFrom = chunkTo
+	}
+
+	return changedTotal, nil
 }
 
 func (srv *HeartbeatService) Count(approximate bool) (int64, error) {
@@ -490,6 +585,18 @@ func (srv *HeartbeatService) flushCaches() {
 	srv.anchorCache.DeleteAll()
 }
 
+func (srv *HeartbeatService) invalidateNormalizationCaches(userID string, projects map[string]struct{}) {
+	srv.cache.Delete(srv.getEntityUserCacheKey(models.SummaryLanguage, userID))
+	srv.cache.Delete(srv.getEntityUserCacheKey(models.SummaryBranch, userID))
+	srv.cache.Delete(srv.getEntityUserCacheKey(models.SummaryEntity, userID))
+	srv.cache.Delete(srv.latestByUserCacheKey(userID))
+
+	for project := range projects {
+		srv.cache.Delete(srv.latestByProjectCacheKey(userID, project))
+		srv.anchorCache.Delete(AIAnchorKey{UserID: userID, Project: project})
+	}
+}
+
 func (srv *HeartbeatService) countByUserCacheKey(userId string) string {
 	return fmt.Sprintf("%s--hearbeat-count", userId)
 }
@@ -563,11 +670,7 @@ func (srv *HeartbeatService) normalizeAIHeartbeats(heartbeats []*models.Heartbea
 	updatedAnchors := make(map[AIAnchorKey]AIAnchor)
 	for userID, indices := range byUser {
 		sort.SliceStable(indices, func(i, j int) bool {
-			a, b := heartbeats[indices[i]], heartbeats[indices[j]]
-			if !a.Time.T().Equal(b.Time.T()) {
-				return a.Time.T().Before(b.Time.T())
-			}
-			return a.Type == models.HeartbeatTypeFile && b.Type != models.HeartbeatTypeFile
+			return compareHeartbeat(heartbeats[indices[i]], heartbeats[indices[j]])
 		})
 
 		timeout := models.DefaultHeartbeatsTimeout
@@ -697,13 +800,7 @@ func ReattributeAIHeartbeats(hbs []*models.Heartbeat, seedAnchors map[string]AIA
 	copy(hbsOrdered, hbs)
 
 	sort.SliceStable(hbsOrdered, func(i, j int) bool {
-		ti, tj := hbsOrdered[i].Time.T(), hbsOrdered[j].Time.T()
-		if !ti.Equal(tj) {
-			return ti.Before(tj)
-		}
-		// prefer file heartbeats over AI heartbeats at same timestamp
-		iIsFile, jIsFile := hbsOrdered[i].Type == models.HeartbeatTypeFile, hbsOrdered[j].Type == models.HeartbeatTypeFile
-		return iIsFile && !jIsFile
+		return compareHeartbeat(hbsOrdered[i], hbsOrdered[j])
 	})
 
 	anchors := make(map[string]AIAnchor, len(seedAnchors))
@@ -744,6 +841,19 @@ func reattributeAIHeartbeat(hb *models.Heartbeat, anchor AIAnchor, hasAnchor boo
 		}
 	}
 	return &normalized
+}
+
+func compareHeartbeat(a, b *models.Heartbeat) bool {
+	ta, tb := a.Time.T(), b.Time.T()
+	if !ta.Equal(tb) {
+		return ta.Before(tb)
+	}
+	// prefer file heartbeats over AI heartbeats at same timestamp
+	aIsFile, bIsFile := a.Type == models.HeartbeatTypeFile, b.Type == models.HeartbeatTypeFile
+	if aIsFile != bIsFile {
+		return aIsFile
+	}
+	return a.ID < b.ID
 }
 
 func mapAnchorFromHeartbeat(hb *models.Heartbeat) AIAnchor {

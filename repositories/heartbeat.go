@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/duke-git/lancet/v2/condition"
+	"github.com/duke-git/lancet/v2/slice"
 	conf "github.com/muety/wakapi/config"
 	"github.com/muety/wakapi/models"
 	"github.com/muety/wakapi/utils"
@@ -31,6 +32,35 @@ func (r *HeartbeatRepository) GetAll() ([]*models.Heartbeat, error) {
 
 func (r *HeartbeatRepository) InsertBatch(heartbeats []*models.Heartbeat) error {
 	return InsertBatchChunked[*models.Heartbeat](heartbeats, &models.Heartbeat{}, r.db, false)
+}
+
+// UpdateColumnsBatch updates only the explicitly listed columns for the given heartbeats, identified by (id, user_id), keeping other columns untouched
+func (r *HeartbeatRepository) UpdateColumnsBatch(heartbeats []*models.Heartbeat, columns ...string) error {
+	if len(heartbeats) == 0 || len(columns) == 0 {
+		return nil
+	}
+
+	for _, chunk := range slice.Chunk(heartbeats, chunkSize) {
+		if err := r.db.Transaction(func(tx *gorm.DB) error {
+			for _, hb := range chunk {
+				if hb == nil {
+					continue
+				}
+				if err := tx.
+					Model(&models.Heartbeat{}).
+					Where("id = ? AND user_id = ?", hb.ID, hb.UserID).
+					Select(columns).
+					Updates(hb).Error; err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 func (r *HeartbeatRepository) GetLatestByUser(user *models.User) (*models.Heartbeat, error) {

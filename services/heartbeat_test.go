@@ -161,6 +161,53 @@ func (suite *HeartbeatServiceTestSuite) TestHeartbeatService_InsertBatch_Normali
 	suite.HeartbeatRepository.AssertNumberOfCalls(suite.T(), "GetLatestByUserWithin", 2)
 }
 
+func (suite *HeartbeatServiceTestSuite) TestHeartbeatService_NormalizeAIHeartbeats() {
+	start := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	suite.user.HeartbeatsTimeoutSec = 600
+	from, to := start, start.Add(time.Hour)
+	filter := map[string][]string{"type": {models.HeartbeatTypeFile, models.HeartbeatTypeApp}}
+
+	seed := &models.Heartbeat{ID: 1, UserID: suite.user.ID, Project: "p1", Type: models.HeartbeatTypeFile, Language: "Go", Branch: "main", Time: models.CustomTime(start.Add(-2 * time.Minute))}
+	changed := &models.Heartbeat{ID: 10, UserID: suite.user.ID, Project: "p1", Type: models.HeartbeatTypeApp, Category: models.HeartbeatCategoryAiCoding, Entity: "Claude 1", Hash: "h-change", AIInputTokens: 42, Time: models.CustomTime(start.Add(5 * time.Minute))}
+	unchanged := &models.Heartbeat{ID: 11, UserID: suite.user.ID, Project: "p1", Type: models.HeartbeatTypeApp, Category: models.HeartbeatCategoryAiCoding, Entity: models.UnassignedAIAgentSessionEntity, Language: "Go", Branch: "main", Hash: "h-same", Time: models.CustomTime(start.Add(4 * time.Minute))}
+
+	suite.HeartbeatRepository.On("GetAllWithinByFilters", from.Add(-10*time.Minute), from, suite.user, filter).Return([]*models.Heartbeat{seed}, nil).Once()
+	suite.HeartbeatRepository.On("GetAllWithinByFilters", from, to, suite.user, filter).Return([]*models.Heartbeat{changed, unchanged}, nil).Once()
+
+	var persisted []*models.Heartbeat
+	suite.HeartbeatRepository.
+		On("UpdateColumnsBatch", mock.Anything, []string{"entity", "language", "branch"}).
+		Run(func(args mock.Arguments) { persisted = args.Get(0).([]*models.Heartbeat) }).
+		Return(nil).Once()
+
+	// populate affected caches to verify invalidation
+	suite.sut.cache.Set(suite.sut.getEntityUserCacheKey(models.SummaryLanguage, suite.user.ID), "stale", time.Hour)
+	suite.sut.cache.Set(suite.sut.getEntityUserCacheKey(models.SummaryBranch, suite.user.ID), "stale", time.Hour)
+	suite.sut.cache.Set(suite.sut.getEntityUserCacheKey(models.SummaryEntity, suite.user.ID), "stale", time.Hour)
+	suite.sut.cache.Set(suite.sut.latestByUserCacheKey(suite.user.ID), "stale", time.Hour)
+	suite.sut.cache.Set(suite.sut.latestByProjectCacheKey(suite.user.ID, "p1"), "stale", time.Hour)
+	suite.sut.anchorCache.Set(AIAnchorKey{UserID: suite.user.ID, Project: "p1"}, aiAnchorCacheValue{Anchor: AIAnchor{Time: from}, Found: true}, time.Hour)
+
+	count, err := suite.sut.NormalizeAIHeartbeats(suite.user, from, to)
+	suite.Require().NoError(err)
+	suite.Equal(1, count)
+	suite.Require().Len(persisted, 1)
+	assert.Equal(suite.T(), uint64(10), persisted[0].ID)
+	assert.Equal(suite.T(), models.UnassignedAIAgentSessionEntity, persisted[0].Entity)
+	assert.Equal(suite.T(), "Go", persisted[0].Language)
+	assert.Equal(suite.T(), "main", persisted[0].Branch)
+	assert.Equal(suite.T(), "h-change", persisted[0].Hash)
+	assert.Equal(suite.T(), "Claude 1", changed.Entity) // input is not mutated
+
+	suite.Nil(suite.sut.cache.Get(suite.sut.getEntityUserCacheKey(models.SummaryLanguage, suite.user.ID)))
+	suite.Nil(suite.sut.cache.Get(suite.sut.getEntityUserCacheKey(models.SummaryBranch, suite.user.ID)))
+	suite.Nil(suite.sut.cache.Get(suite.sut.getEntityUserCacheKey(models.SummaryEntity, suite.user.ID)))
+	suite.Nil(suite.sut.cache.Get(suite.sut.latestByUserCacheKey(suite.user.ID)))
+	suite.Nil(suite.sut.cache.Get(suite.sut.latestByProjectCacheKey(suite.user.ID, "p1")))
+	suite.Nil(suite.sut.anchorCache.Get(AIAnchorKey{UserID: suite.user.ID, Project: "p1"}))
+	suite.HeartbeatRepository.AssertExpectations(suite.T())
+}
+
 func (suite *HeartbeatServiceTestSuite) TestHeartbeatService_LatestCacheKeepsProjectDimensionInSync() {
 	repoResult := createTestHeartbeatAt(1, suite.user.ID, "p1", time.Unix(100, 0))
 	suite.HeartbeatRepository.On("GetLatestByFilters", suite.user, map[string][]string{"project": {"p1"}}, time.Time{}).Return(repoResult, nil).Once()

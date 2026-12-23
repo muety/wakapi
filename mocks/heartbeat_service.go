@@ -22,6 +22,11 @@ func (m *HeartbeatServiceMock) InsertBatch(h []*models.Heartbeat) error {
 	return args.Error(0)
 }
 
+func (m *HeartbeatServiceMock) NormalizeAIHeartbeats(user *models.User, from, to time.Time) (int, error) {
+	args := m.Called(user, from, to)
+	return args.Int(0), args.Error(1)
+}
+
 func (m *HeartbeatServiceMock) Count(a bool) (int64, error) {
 	args := m.Called(a)
 	return int64(args.Int(0)), args.Error(1)
