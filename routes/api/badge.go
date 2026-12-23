@@ -3,6 +3,7 @@ package api
 import (
 	"fmt"
 	"net/http"
+	"regexp"
 	"time"
 
 	"github.com/duke-git/lancet/v2/maputil"
@@ -20,9 +21,13 @@ import (
 )
 
 const (
-	badgeCacheTtl      = time.Hour
-	badgeCacheCapacity = 2048
+	badgeCacheTtl       = time.Hour
+	badgeCacheCapacity  = 2048
+	maxBadgeLabelLength = 128
+	maxBadgeColorLength = 32
 )
+
+var badgeColorPattern = regexp.MustCompile(`^#[0-9a-fA-F]{3,8}$`)
 
 type BadgeHandler struct {
 	config      *conf.Config
@@ -70,6 +75,29 @@ func (h *BadgeHandler) Get(w http.ResponseWriter, r *http.Request) {
 	}
 	filters.WithSelectFilteredOnly()
 
+	customLabel := r.URL.Query().Get("label")
+	if len(customLabel) > maxBadgeLabelLength {
+		w.WriteHeader(http.StatusBadRequest)
+		w.Write([]byte("badge label too long"))
+		return
+	}
+
+	customColor := r.URL.Query().Get("color")
+	if len(customColor) > maxBadgeColorLength {
+		w.WriteHeader(http.StatusBadRequest)
+		w.Write([]byte("badge color too long"))
+		return
+	}
+
+	if customColor != "" {
+		customColor = normalizeBadgeColor(customColor)
+		if !isValidBadgeColor(customColor) {
+			w.WriteHeader(http.StatusBadRequest)
+			w.Write([]byte("invalid badge color"))
+			return
+		}
+	}
+
 	cacheKey := fmt.Sprintf("%s_%v_%s", user.ID, *interval.Key, filters.Hash())
 	noCache := utils.IsNoCache(r, badgeCacheTtl)
 
@@ -95,16 +123,13 @@ func (h *BadgeHandler) Get(w http.ResponseWriter, r *http.Request) {
 		h.cache.Set(cacheKey, badgeData, badgeCacheTtl)
 	}
 
-	if customLabel := r.URL.Query().Get("label"); customLabel != "" {
+	if customLabel != "" {
 		badgeData.Label = customLabel
 	}
-	if customColor := r.URL.Query().Get("color"); customColor != "" {
+	if customColor != "" {
 		badgeData.Color = customColor
 	}
-
-	if badgeData.Color[0:1] != "#" && !slice.Contain(maputil.Keys(badge.ColorScheme), badgeData.Color) {
-		badgeData.Color = "#" + badgeData.Color
-	}
+	badgeData.Color = normalizeBadgeColor(badgeData.Color)
 
 	badgeSvg, err := badge.RenderBytes(badgeData.Label, badgeData.Message, badge.Color(badgeData.Color))
 	if err != nil {
@@ -113,6 +138,17 @@ func (h *BadgeHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	respondSvg(w, badgeSvg)
+}
+
+func normalizeBadgeColor(color string) string {
+	if color[0:1] != "#" && !slice.Contain(maputil.Keys(badge.ColorScheme), color) {
+		return "#" + color
+	}
+	return color
+}
+
+func isValidBadgeColor(color string) bool {
+	return slice.Contain(maputil.Keys(badge.ColorScheme), color) || badgeColorPattern.MatchString(color)
 }
 
 func respondSvg(w http.ResponseWriter, data []byte) {

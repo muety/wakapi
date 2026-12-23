@@ -157,6 +157,36 @@ func TestBadgeHandler_Get_CacheIgnoresQuery(t *testing.T) {
 	summaryServiceMock.AssertNumberOfCalls(t, "Aliased", 1)
 }
 
+func TestBadgeHandler_Get_CustomizationValidation(t *testing.T) {
+	config.Set(config.Empty())
+
+	userServiceMock := new(mocks.UserServiceMock)
+	userServiceMock.On("GetUserById", "user1").Return(&user1, nil)
+
+	summaryServiceMock := new(mocks.SummaryServiceMock)
+	summaryServiceMock.On("Aliased", mock.AnythingOfType("time.Time"), mock.AnythingOfType("time.Time"), &user1, mock.AnythingOfType("types.SummaryRetriever"), mock.AnythingOfType("*models.Filters"), mock.AnythingOfType("*time.Duration"), mock.Anything).Return(&summary1, nil)
+
+	badgeHandler := NewBadgeHandler(userServiceMock, summaryServiceMock)
+
+	request := func(query string) int {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/api/badge/{user}/interval:week/language:go"+query, nil)
+		req = routes.WithUrlParam(req, "user", "user1")
+		badgeHandler.Get(rec, req)
+		res := rec.Result()
+		defer res.Body.Close()
+		return res.StatusCode
+	}
+
+	assert.Equal(t, http.StatusBadRequest, request("?label="+strings.Repeat("a", maxBadgeLabelLength+1)))
+	assert.Equal(t, http.StatusBadRequest, request("?color="+strings.Repeat("a", maxBadgeColorLength+1)))
+	assert.Equal(t, http.StatusBadRequest, request("?color=not-a-color"))
+	summaryServiceMock.AssertNumberOfCalls(t, "Aliased", 0)
+
+	assert.Equal(t, http.StatusOK, request("?label=custom&color=123456"))
+	summaryServiceMock.AssertNumberOfCalls(t, "Aliased", 1)
+}
+
 func TestBadgeHandler_EntityPattern(t *testing.T) {
 	type test struct {
 		test string
