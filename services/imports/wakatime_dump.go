@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/duke-git/lancet/v2/slice"
@@ -52,7 +53,8 @@ func (w *WakatimeDumpImporter) Import(user *models.User, minFrom time.Time, maxT
 		}
 		// in case of this error message, a dump had already been requested before and can simply be downloaded now
 		// -> just keep going as usual (kick off poll loop), otherwise yield error
-		if datadumpError.Error == "Wait for your current export to finish before creating another." {
+		// see https://github.com/muety/wakapi/issues/1026 about the wording / prefix check here
+		if strings.Contains(datadumpError.Error, "Wait for your current export to") {
 			slog.Info("failed to request new dump, because other non-expired dump already existing, using that one")
 		} else {
 			return nil, err
