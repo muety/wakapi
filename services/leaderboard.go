@@ -3,7 +3,6 @@ package services
 import (
 	"fmt"
 	"log/slog"
-	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -287,12 +286,29 @@ func (srv *LeaderboardService) GenerateAggregatedByUser(user *models.User, inter
 }
 
 func (srv *LeaderboardService) getHash(interval *models.IntervalKey, by *uint8, user string, pageParams *utils.PageParams) string {
-	k := strings.Join(*interval, "__") + "__" + user
-	if by != nil && !reflect.ValueOf(by).IsNil() {
-		k += "__" + models.GetEntityColumn(*by)
+	var b strings.Builder
+	appendPart := func(part string) {
+		b.WriteString(strconv.Itoa(len(part)))
+		b.WriteByte(':')
+		b.WriteString(part)
+	}
+
+	if pageParams != nil {
+		appendPart("agg")
+	} else {
+		appendPart("user")
+	}
+	for _, alias := range *interval {
+		appendPart(alias)
+	}
+	appendPart(user)
+	if by != nil {
+		appendPart("by")
+		appendPart(models.GetEntityColumn(*by))
 	}
 	if pageParams != nil {
-		k += "__" + strconv.Itoa(pageParams.Page) + "__" + strconv.Itoa(pageParams.PageSize)
+		appendPart(strconv.Itoa(pageParams.Page))
+		appendPart(strconv.Itoa(pageParams.PageSize))
 	}
-	return k
+	return b.String()
 }

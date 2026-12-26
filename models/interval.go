@@ -1,6 +1,7 @@
 package models
 
 import (
+	"slices"
 	"unicode"
 )
 
@@ -45,12 +46,7 @@ var AllIntervals = []*IntervalKey{
 type IntervalKey []string
 
 func (k *IntervalKey) HasAlias(s string) bool {
-	for _, e := range *k {
-		if e == s {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(*k, s)
 }
 
 func (k *IntervalKey) GetHumanReadable() string {
