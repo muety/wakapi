@@ -50,6 +50,43 @@ func TestUser_WakaTimeAuthHeader(t *testing.T) {
 	}
 }
 
+func TestValidateUsername(t *testing.T) {
+	testCases := []struct {
+		username string
+		valid    bool
+	}{
+		{"abc", true},
+		{"user1", true},
+		{"a_1", true},
+		{"a-b", true},
+		{"a.b", true},
+		{"a!$@", true},
+		{"123", true},
+		{"", false},
+		{"ab", false},
+		{"12", false},
+		{"a1", false},
+		{".abc", false},
+		{"___", false},
+		{"!@#", false},
+		{"-abc", false},
+		{"_abc", false},
+		{"äö1", false},
+		{"current", false},
+		{"foo bar", false},
+		{"%abc", false},
+		{"a%b", false},
+		{"a*b", false},
+		{"a b", false},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.username, func(t *testing.T) {
+			assert.Equal(t, tc.valid, ValidateUsername(tc.username))
+		})
+	}
+}
+
 func TestUser_MinDataAge(t *testing.T) {
 	c := conf.Load("", "")
 

@@ -24,6 +24,8 @@ const (
 	MaxHeartbeatsTimeout           = 1 * time.Hour
 )
 
+var usernameRegex = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_\-!$@\.]{2,63}$`)
+
 func init() {
 	mailRegex = regexp.MustCompile(MailPattern)
 }
@@ -291,7 +293,7 @@ func (r *UserDataUpdate) IsValid() bool {
 }
 
 func ValidateUsername(username string) bool {
-	return len(username) >= 1 && username != "current" && !strings.Contains(username, " ")
+	return username != "current" && usernameRegex.MatchString(username)
 }
 
 func ValidatePassword(password string) bool {
