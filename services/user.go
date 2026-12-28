@@ -425,7 +425,7 @@ func (srv *UserService) Delete(user *models.User) error {
 		if err := srv.repository.DeleteTx(user, tx); err != nil {
 			return err
 		}
-		if err := srv.keyValueService.DeleteWildcardTx(fmt.Sprintf("*_%s", user.ID), tx); err != nil {
+		if err := srv.keyValueService.DeleteBySuffixTx(fmt.Sprintf("_%s", user.ID), tx); err != nil {
 			return err
 		}
 

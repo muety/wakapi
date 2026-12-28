@@ -80,6 +80,7 @@ type IKeyValueService interface {
 	DeleteStringTx(string, *gorm.DB) error
 	DeleteWildcard(string) error
 	DeleteWildcardTx(string, *gorm.DB) error
+	DeleteBySuffixTx(string, *gorm.DB) error
 	ReplaceKeySuffix(string, string) error
 }
 

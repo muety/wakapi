@@ -58,6 +58,10 @@ func (srv *KeyValueService) DeleteWildcardTx(key string, tx *gorm.DB) error {
 	return srv.repository.DeleteWildcardTx(key, tx)
 }
 
+func (srv *KeyValueService) DeleteBySuffixTx(suffix string, tx *gorm.DB) error {
+	return srv.repository.DeleteBySuffixTx(suffix, tx)
+}
+
 func (srv *KeyValueService) ReplaceKeySuffix(suffixOld, suffixNew string) error {
 	return srv.repository.ReplaceKeySuffix(suffixOld, suffixNew)
 }

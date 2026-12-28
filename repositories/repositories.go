@@ -85,6 +85,7 @@ type IKeyValueRepository interface {
 	DeleteStringTx(string, *gorm.DB) error
 	DeleteWildcard(string) error
 	DeleteWildcardTx(string, *gorm.DB) error
+	DeleteBySuffixTx(string, *gorm.DB) error
 	Search(string) ([]*models.KeyStringValue, error)
 	ReplaceKeySuffix(string, string) error
 }
