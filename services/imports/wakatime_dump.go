@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -121,12 +123,32 @@ func (w *WakatimeDumpImporter) Import(user *models.User, minFrom time.Time, maxT
 		}
 		defer res.Body.Close()
 
-		slog.Info("fetched data dump for users in bytes", "userID", user.ID, "contentLength", res.ContentLength)
+		// spool to a temporary local file, so we don't have to keep the request open while processing the stream / running database inserts, etc.
+		tempDumpFile, err := os.CreateTemp("", "wakapi-wakatime-dump-*.json")
+		if err != nil {
+			config.Log().Error("failed to create temporary data dump file", "userID", user.ID, "error", err)
+			importErr = err
+			return
+		}
+		defer func() {
+			if err := tempDumpFile.Close(); err != nil {
+				slog.Warn("failed to close temporary data dump file", "userID", user.ID, "error", err)
+			}
+			if err := os.Remove(tempDumpFile.Name()); err != nil && !errors.Is(err, os.ErrNotExist) {
+				slog.Warn("failed to remove temporary data dump file", "userID", user.ID, "error", err)
+			}
+		}()
 
-		// decode
-		var data wakatime.JsonExportViewModel
-		if err := json.NewDecoder(res.Body).Decode(&data); err != nil {
-			config.Log().Error("failed to decode data dump for user", "userID", user.ID, "url", dump.DownloadUrl, "error", err)
+		bytesWritten, err := io.Copy(tempDumpFile, res.Body)
+		if err != nil {
+			config.Log().Error("failed to spool data dump for user", "userID", user.ID, "url", dump.DownloadUrl, "error", err)
+			importErr = err
+			return
+		}
+		slog.Info("fetched data dump for users in bytes", "userID", user.ID, "contentLength", res.ContentLength, "downloadedBytes", bytesWritten)
+
+		if _, err := tempDumpFile.Seek(0, io.SeekStart); err != nil {
+			config.Log().Error("failed to rewind temporary data dump file", "userID", user.ID, "error", err)
 			importErr = err
 			return
 		}
@@ -146,7 +168,7 @@ func (w *WakatimeDumpImporter) Import(user *models.User, minFrom time.Time, maxT
 		}
 
 		// stream
-		for _, d := range data.Days {
+		if err := streamDumpDays(tempDumpFile, func(d *wakatime.JsonExportDay) error {
 			for _, h := range d.Heartbeats {
 				hb := mapHeartbeat(h, userAgents, machinesNames, user)
 				if hb.Time.T().Before(minFrom) || hb.Time.T().After(maxTo) {
@@ -154,6 +176,11 @@ func (w *WakatimeDumpImporter) Import(user *models.User, minFrom time.Time, maxT
 				}
 				out <- hb
 			}
+			return nil
+		}); err != nil {
+			config.Log().Error("failed to decode data dump for user", "userID", user.ID, "url", dump.DownloadUrl, "error", err)
+			importErr = err
+			return
 		}
 	}
 
@@ -195,4 +222,128 @@ func (w *WakatimeDumpImporter) withHeaders(req *http.Request) *http.Request {
 	// this used to be working in the past and suddenly broke at some point (change on wakatime's end?)
 	req.Close = true
 	return req
+}
+
+func streamDumpDays(r io.Reader, callback func(*wakatime.JsonExportDay) error) error {
+	// stream day by day to prevent having to materialiize the entire (potentially gigabytes large) dump at once into memory, see https://github.com/muety/wakapi/issues/1030
+	// inspired by https://pkg.go.dev/encoding/json#example-Decoder.Decode-Stream
+	dec := json.NewDecoder(r)
+
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	if delim, ok := tok.(json.Delim); !ok || delim != '{' {
+		return errors.New("expected top-level JSON object")
+	}
+
+	for dec.More() {
+		keyToken, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		key, ok := keyToken.(string)
+		if !ok {
+			return errors.New("expected JSON object key")
+		}
+
+		if key != "days" {
+			// silently consume but ignore all keys we don't care about
+			if err := skipJsonValue(dec); err != nil {
+				return err
+			}
+			continue
+		}
+
+		tok, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		if delim, ok := tok.(json.Delim); !ok || delim != '[' {
+			return errors.New("expected 'days' to be a JSON array")
+		}
+
+		for dec.More() {
+			var day wakatime.JsonExportDay
+			if err := dec.Decode(&day); err != nil {
+				return err
+			}
+			if err := callback(&day); err != nil {
+				return err
+			}
+		}
+
+		tok, err = dec.Token()
+		if err != nil {
+			return err
+		}
+		if delim, ok := tok.(json.Delim); !ok || delim != ']' {
+			return errors.New("expected closing ']' for 'days'")
+		}
+	}
+
+	tok, err = dec.Token()
+	if err != nil {
+		return err
+	}
+	if delim, ok := tok.(json.Delim); !ok || delim != '}' {
+		return errors.New("expected closing '}' for JSON object")
+	}
+
+	return nil
+}
+
+func skipJsonValue(dec *json.Decoder) error {
+	// consumes the next json value (nested object or array) so caller can go on iterating over tokens until they get to the one they're interested ini
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+
+	delim, ok := tok.(json.Delim)
+	if !ok {
+		return nil // neither an object nor an array, but just a plain literal -> consumed it, done here
+	}
+
+	switch delim {
+	case '{':
+		// an object -> consume everything until the end of the object (until reaching the closing token)
+		for dec.More() {
+			keyToken, err := dec.Token()
+			if err != nil {
+				return err
+			}
+			if _, ok := keyToken.(string); !ok {
+				return errors.New("expected JSON object key")
+			}
+			if err := skipJsonValue(dec); err != nil {
+				return err
+			}
+		}
+		endTok, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		if end, ok := endTok.(json.Delim); !ok || end != '}' {
+			return errors.New("expected closing '}' for JSON object")
+		}
+	case '[':
+		// an object -> consume everything until the end of the array (until reaching the closing token)
+		for dec.More() {
+			if err := skipJsonValue(dec); err != nil {
+				return err
+			}
+		}
+		endTok, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		if end, ok := endTok.(json.Delim); !ok || end != ']' {
+			return errors.New("expected closing ']' for JSON array")
+		}
+	default:
+		return errors.New("unexpected JSON delimiter")
+	}
+
+	return nil
 }
