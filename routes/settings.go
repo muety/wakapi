@@ -1006,12 +1006,6 @@ func (h *SettingsHandler) actionImportWakatime(w http.ResponseWriter, r *http.Re
 			return
 		}
 
-		// import successful
-		h.keyValueSrvc.PutString(&models.KeyStringValue{
-			Key:   kvKeyLastImportSuccess,
-			Value: time.Now().Format(time.RFC822),
-		})
-
 		var (
 			count                    int
 			minImported, maxImported time.Time
@@ -1048,6 +1042,13 @@ func (h *SettingsHandler) actionImportWakatime(w http.ResponseWriter, r *http.Re
 		slog.Info("downloaded heartbeats for user", "count", count, "userID", user.ID, "importedCount", countAfter-countBefore)
 
 		h.finalizeImport(user, r, minImported, maxImported)
+
+		// to be precise, getting here doesn't necessarily mean the import was successful, it only means the channel had been consumed
+		// an internal importer failure would still get us here (TODO: fix)
+		h.keyValueSrvc.PutString(&models.KeyStringValue{
+			Key:   kvKeyLastImportSuccess,
+			Value: time.Now().Format(time.RFC822),
+		})
 
 		if !user.HasData {
 			user.HasData = true
