@@ -26,3 +26,4 @@ scripts/mysql_to_*.yml
 **/__pycache__
 go.work
 go.work.sum
+wakapi-wakatime-dump-*.json

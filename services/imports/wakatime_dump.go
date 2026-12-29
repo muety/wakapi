@@ -124,7 +124,13 @@ func (w *WakatimeDumpImporter) Import(user *models.User, minFrom time.Time, maxT
 		defer res.Body.Close()
 
 		// spool to a temporary local file, so we don't have to keep the request open while processing the stream / running database inserts, etc.
-		tempDumpFile, err := os.CreateTemp("", "wakapi-wakatime-dump-*.json")
+		spoolDir, err := utils.GetOrCreateSpoolDir()
+		if err != nil {
+			config.Log().Error("failed to determine spool dir for data dump file", "userID", user.ID, "error", err)
+			importErr = err
+			return
+		}
+		tempDumpFile, err := os.CreateTemp(spoolDir, "wakapi-wakatime-dump-*.json")
 		if err != nil {
 			config.Log().Error("failed to create temporary data dump file", "userID", user.ID, "error", err)
 			importErr = err
