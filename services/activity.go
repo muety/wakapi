@@ -55,15 +55,15 @@ func NewActivityService(summaryService ISummaryService) *ActivityService {
 
 // GetChart generates an activity chart for a given user and the given time interval, similar to GitHub's contribution timeline. See https://github.com/muety/wakapi/issues/12.
 // Please note: currently, only yearly charts ("last_12_months") are supported. However, we could fairly easily restructure this to support dynamic intervals.
-func (s *ActivityService) GetChart(user *models.User, interval *models.IntervalKey, darkTheme, hideAttribution, skipCache bool) (string, error) {
-	cacheKey := fmt.Sprintf("chart_%s_%s_%v_%v", user.ID, (*interval)[0], darkTheme, hideAttribution)
+func (s *ActivityService) GetChart(user *models.User, interval *models.IntervalKey, darkTheme, hideAttribution, linkDays, skipCache bool) (string, error) {
+	cacheKey := fmt.Sprintf("chart_%s_%s_%v_%v_%v", user.ID, (*interval)[0], darkTheme, hideAttribution, linkDays)
 	if item := s.cache.Get(cacheKey); item != nil && !skipCache {
 		return item.Value(), nil
 	}
 
 	switch interval {
 	case models.IntervalPast12Months:
-		chart, err := s.getChartPastYear(user, darkTheme, hideAttribution)
+		chart, err := s.getChartPastYear(user, darkTheme, hideAttribution, linkDays)
 		if err == nil {
 			s.cache.Set(cacheKey, chart, ttlcache.DefaultTTL) // TODO: cache compressed?
 		}
@@ -73,7 +73,7 @@ func (s *ActivityService) GetChart(user *models.User, interval *models.IntervalK
 	}
 }
 
-func (s *ActivityService) getChartPastYear(user *models.User, darkTheme, hideAttribution bool) (string, error) {
+func (s *ActivityService) getChartPastYear(user *models.User, darkTheme, hideAttribution, linkDays bool) (string, error) {
 	err, from, to := helpers.ResolveIntervalTZ(models.IntervalPast12Months, user.TZ(), user.StartOfWeekDay())
 	// TODO: I am not sure if we have to handle startOfWeekDay here, but it seems like we do not need to.
 	from = datetime.BeginOfWeek(from, time.Monday)
@@ -140,8 +140,15 @@ func (s *ActivityService) getChartPastYear(user *models.User, darkTheme, hideAtt
 		fillColor := utils.RGBAToHex(utils.FadeColors(colorRGBAMin, colorRGBAMax, float64(total)/float64(maxTotal)))
 
 		canvas.Group()
+		if linkDays {
+			day := intervals[i][0]
+			canvas.Link(fmt.Sprintf("summary?from=%s&amp;to=%s", helpers.FormatDate(day), helpers.FormatDate(day.AddDate(0, 0, 1))), "")
+		}
 		canvas.Title(fmt.Sprintf("%s on %s", helpers.FmtWakatimeDuration(total), helpers.FormatDateHuman(s.FromTime.T())))
 		canvas.Rect(float64(i/gridRows)*(cellWidth+cellSpacing), 25+float64((i%gridRows)*(cellHeight+cellSpacing)), cellWidth, cellHeight, fmt.Sprintf("fill: %s", fillColor))
+		if linkDays {
+			canvas.LinkEnd()
+		}
 		canvas.Gend()
 	}
 

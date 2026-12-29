@@ -334,7 +334,8 @@
                 </a>
             </div>
             <span v-show="!activityChartSvg" class="text-md font-semibold text-muted mt-4">Loading activity chart ...</span>
-            <div v-html="activityChartSvg" class="w-full overflow-x-auto"></div>
+            <div v-html="activityChartSvg" @mouseover="showActivityTooltip" @mouseleave="activityTooltip.text = ''" class="w-full overflow-x-auto"></div>
+            <div v-cloak v-show="activityTooltip.text" v-text="activityTooltip.text" :style="activityTooltip.style" class="z-10 bg-focused text-sm rounded shadow-md px-2 py-1" style="position: fixed; pointer-events: none;"></div>
         </div>
 
         {{ else }}
