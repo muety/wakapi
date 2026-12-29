@@ -948,8 +948,8 @@ func (h *SettingsHandler) actionImportWakatime(w http.ResponseWriter, r *http.Re
 	}
 
 	useLegacyImporter, _ := strconv.ParseBool(r.PostFormValue("use_legacy_importer"))
-	kvKeyLastImport := fmt.Sprintf("%s_%s", conf.KeyLastImport, user.ID)
-	kvKeyLastImportSuccess := fmt.Sprintf("%s_%s", conf.KeyLastImportSuccess, user.ID)
+	kvKeyLastImport := models.UserScopedKey(user.ID, conf.KeyLastImport)
+	kvKeyLastImportSuccess := models.UserScopedKey(user.ID, conf.KeyLastImportSuccess)
 
 	importer := imports.NewWakatimeImporter(user.WakaTimeAuthHeader(), useLegacyImporter)
 	if err := importer.Validate(user); err != nil {

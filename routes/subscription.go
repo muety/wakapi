@@ -396,7 +396,7 @@ func (h *SubscriptionHandler) findCurrentStripeSubscription(customerId string) (
 }
 
 func (h *SubscriptionHandler) clearSubscriptionNotificationStatus(userId string) {
-	key := fmt.Sprintf("%s_%s", conf.KeySubscriptionNotificationSent, userId)
+	key := models.UserScopedKey(userId, conf.KeySubscriptionNotificationSent)
 	if err := h.keyValueSrvc.DeleteString(key); err != nil {
 		slog.Warn("failed to delete", "key", key, "error", err)
 	}

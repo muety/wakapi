@@ -3,8 +3,8 @@ package repositories
 import (
 	"errors"
 	"fmt"
-	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/muety/wakapi/models"
 	"github.com/muety/wakapi/utils"
@@ -93,34 +93,31 @@ func (r *KeyValueRepository) DeleteWildcardTx(pattern string, tx *gorm.DB) error
 		Delete(&models.KeyStringValue{}).Error
 }
 
-func (r *KeyValueRepository) DeleteBySuffixTx(suffix string, tx *gorm.DB) error {
+func (r *KeyValueRepository) DeleteByPrefixTx(prefix string, tx *gorm.DB) error {
 	return tx.
-		Where(utils.QuoteSql(r.db, "%s like ? escape '!'", "key"), "%"+escapeLike(suffix)).
+		Where(utils.QuoteSql(r.db, "SUBSTR(%s, 1, ?) = ?", "key"), utf8.RuneCountInString(prefix), prefix). // sql starts with 1 as first index
 		Delete(&models.KeyStringValue{}).Error
 }
 
-// ReplaceKeySuffix will search for key-value pairs whose key ends with suffixOld and replace it with suffixNew instead.
-func (r *KeyValueRepository) ReplaceKeySuffix(suffixOld, suffixNew string) error {
-	if dialector := r.db.Dialector.Name(); dialector == "mysql" || dialector == "postgres" {
-		patternOld := fmt.Sprintf("(.+)%s$", regexp.QuoteMeta(suffixOld))
-		patternNew := fmt.Sprintf("$1%s", suffixNew) // mysql group replace style
-		if dialector == "postgres" {
-			patternNew = fmt.Sprintf("\\1%s", suffixNew) // postgres group replace style
-		}
+// ReplaceKeyPrefix will search for key-value pairs whose key starts with prefixOld and replace it with prefixNew instead.
+func (r *KeyValueRepository) ReplaceKeyPrefix(prefixOld, prefixNew string) error {
+	keyCol := utils.QuoteSql(r.db, "%s", "key")
+	prefixLen := utf8.RuneCountInString(prefixOld)
 
-		return r.db.Model(&models.KeyStringValue{}).
-			Where(utils.QuoteSql(r.db, "%s like ? escape '!'", "key"), "%"+escapeLike(suffixOld)).
-			Update("key", gorm.Expr(
-				utils.QuoteSql(r.db, "regexp_replace(%s, ?, ?)", "key"),
-				patternOld,
-				patternNew,
-			)).Error
+	var newKeyExpr string
+	if dialector := r.db.Dialector.Name(); dialector == "mysql" || dialector == "postgres" {
+		newKeyExpr = fmt.Sprintf("CONCAT(?, SUBSTR(%s, ?))", keyCol)
 	} else {
-		// a bit less safe, because not only replacing suffixes
-		return r.db.Model(&models.KeyStringValue{}).
-			Where("key like ? escape '!'", "%"+escapeLike(suffixOld)).
-			Update("key", gorm.Expr("replace(key, ?, ?)", suffixOld, suffixNew)).Error
+		newKeyExpr = fmt.Sprintf("? || SUBSTR(%s, ?)", keyCol)
 	}
+
+	return r.db.Exec(
+		fmt.Sprintf(
+			"UPDATE key_string_values SET %s = %s WHERE SUBSTR(%s, 1, ?) = ?",
+			keyCol, newKeyExpr, keyCol,
+		),
+		prefixNew, prefixLen+1, prefixLen, prefixOld,
+	).Error
 }
 
 func escapeLike(value string) string {

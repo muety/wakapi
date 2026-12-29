@@ -348,7 +348,7 @@ func (srv *UserService) ChangeUserId(user *models.User, newUserId string) (*mode
 		return nil, err
 	}
 
-	err = srv.keyValueService.ReplaceKeySuffix(fmt.Sprintf("_%s", oldUserId), fmt.Sprintf("_%s", newUserId))
+	err = srv.keyValueService.ReplaceKeyPrefix(models.UserScopedKeyPrefix(oldUserId), models.UserScopedKeyPrefix(newUserId))
 	if err != nil {
 		// try roll back "manually"
 		config.Log().Error("failed to update key string values during user id change, trying to roll back manually", "userID", oldUserId, "newUserID", newUserId)
@@ -425,7 +425,7 @@ func (srv *UserService) Delete(user *models.User) error {
 		if err := srv.repository.DeleteTx(user, tx); err != nil {
 			return err
 		}
-		if err := srv.keyValueService.DeleteBySuffixTx(fmt.Sprintf("_%s", user.ID), tx); err != nil {
+		if err := srv.keyValueService.DeleteByPrefixTx(models.UserScopedKeyPrefix(user.ID), tx); err != nil {
 			return err
 		}
 

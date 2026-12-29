@@ -12,7 +12,7 @@ import (
 	"gorm.io/gorm"
 )
 
-func TestKeyValueRepository_DeleteBySuffixTx_EscapesLikeWildcards(t *testing.T) {
+func TestKeyValueRepository_DeleteByPrefixTx(t *testing.T) {
 	cfg := config.Empty()
 	cfg.Db.Dialect = config.SQLDialectSqlite
 	config.Set(cfg)
@@ -21,16 +21,26 @@ func TestKeyValueRepository_DeleteBySuffixTx_EscapesLikeWildcards(t *testing.T) 
 	require.NoError(t, err)
 	require.NoError(t, db.AutoMigrate(&models.KeyStringValue{}))
 
-	for _, key := range []string{"imprint", "invite_abc", "last_import_%", "last_import_user2", "last_successful_import_%"} {
+	for _, key := range []string{
+		"imprint",
+		"20241220-share_activity_chart_flag",
+		models.UserScopedKey("alice", "last_import"),
+		models.UserScopedKey("alice", "sub_reminder"),
+		models.UserScopedKey("alice2", "last_import"),
+	} {
 		require.NoError(t, db.Create(&models.KeyStringValue{Key: key, Value: "value"}).Error)
 	}
 
 	repo := NewKeyValueRepository(db)
-	require.NoError(t, repo.DeleteBySuffixTx("_%", db))
+	require.NoError(t, repo.DeleteByPrefixTx(models.UserScopedKeyPrefix("alice"), db))
 
 	var keys []string
 	require.NoError(t, db.Model(&models.KeyStringValue{}).Pluck("key", &keys).Error)
-	assert.ElementsMatch(t, []string{"imprint", "invite_abc", "last_import_user2"}, keys)
+	assert.ElementsMatch(t, []string{
+		"imprint",
+		"20241220-share_activity_chart_flag",
+		models.UserScopedKey("alice2", "last_import"),
+	}, keys)
 }
 
 func TestKeyValueRepository_DeleteWildcardTx_EscapesLikeWildcards(t *testing.T) {
@@ -54,7 +64,7 @@ func TestKeyValueRepository_DeleteWildcardTx_EscapesLikeWildcards(t *testing.T) 
 	assert.ElementsMatch(t, []string{"imprint", "invite_abc", "last_import_user2"}, keys)
 }
 
-func TestKeyValueRepository_ReplaceKeySuffix_EscapesLikeWildcards(t *testing.T) {
+func TestKeyValueRepository_ReplaceKeyPrefix(t *testing.T) {
 	cfg := config.Empty()
 	cfg.Db.Dialect = config.SQLDialectSqlite
 	config.Set(cfg)
@@ -63,14 +73,22 @@ func TestKeyValueRepository_ReplaceKeySuffix_EscapesLikeWildcards(t *testing.T) 
 	require.NoError(t, err)
 	require.NoError(t, db.AutoMigrate(&models.KeyStringValue{}))
 
-	for _, key := range []string{"imprint", "last_import_%", "last_import_user2"} {
+	for _, key := range []string{
+		"imprint",
+		models.UserScopedKey("alice", "last_import"),
+		models.UserScopedKey("alice2", "last_import"),
+	} {
 		require.NoError(t, db.Create(&models.KeyStringValue{Key: key, Value: "value"}).Error)
 	}
 
 	repo := NewKeyValueRepository(db)
-	require.NoError(t, repo.ReplaceKeySuffix("_%", "_new"))
+	require.NoError(t, repo.ReplaceKeyPrefix(models.UserScopedKeyPrefix("alice"), models.UserScopedKeyPrefix("bob")))
 
 	var keys []string
 	require.NoError(t, db.Model(&models.KeyStringValue{}).Pluck("key", &keys).Error)
-	assert.ElementsMatch(t, []string{"imprint", "last_import_new", "last_import_user2"}, keys)
+	assert.ElementsMatch(t, []string{
+		"imprint",
+		models.UserScopedKey("bob", "last_import"),
+		models.UserScopedKey("alice2", "last_import"),
+	}, keys)
 }

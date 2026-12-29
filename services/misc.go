@@ -1,14 +1,11 @@
 package services
 
 import (
-	"fmt"
 	"log/slog"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
-	"github.com/duke-git/lancet/v2/slice"
 	"github.com/muety/artifex/v2"
 	"github.com/muety/wakapi/config"
 	"github.com/muety/wakapi/utils"
@@ -154,11 +151,13 @@ func (srv *MiscService) NotifyExpiringSubscription() {
 		return
 	}
 
-	var subscriptionReminders map[string][]*models.KeyStringValue
-	if result, err := srv.keyValueService.GetByPrefix(config.KeySubscriptionNotificationSent); err == nil {
-		subscriptionReminders = slice.GroupWith[*models.KeyStringValue, string](result, func(kv *models.KeyStringValue) string {
-			return strings.Replace(kv.Key, config.KeySubscriptionNotificationSent+"_", "", 1)
-		})
+	subscriptionReminders := make(map[string]*models.KeyStringValue)
+	if result, err := srv.keyValueService.GetByPrefix(models.UserKeyNamespace); err == nil {
+		for _, kv := range result {
+			if userId, key, ok := models.ParseUserScopedKey(kv.Key); ok && key == config.KeySubscriptionNotificationSent {
+				subscriptionReminders[userId] = kv
+			}
+		}
 	} else {
 		config.Log().Error("failed to fetch key-values for subscription notifications", "error", err)
 		return
@@ -170,9 +169,9 @@ func (srv *MiscService) NotifyExpiringSubscription() {
 		}
 
 		var alreadySent bool
-		if kvs, ok := subscriptionReminders[u.ID]; ok && len(kvs) > 0 {
+		if kv, ok := subscriptionReminders[u.ID]; ok {
 			// don't send again while subscription hasn't had chance to have been renewed
-			if sendDate, err := time.Parse(time.RFC822Z, kvs[0].Value); err == nil && now.Sub(sendDate) <= notifyBeforeSubscriptionExpiry {
+			if sendDate, err := time.Parse(time.RFC822Z, kv.Value); err == nil && now.Sub(sendDate) <= notifyBeforeSubscriptionExpiry {
 				alreadySent = true
 			} else if err != nil {
 				config.Log().Error("failed to parse date for last sent subscription notification mail", "userID", u.ID, "error", err)
@@ -216,7 +215,7 @@ func (srv *MiscService) sendSubscriptionNotificationScheduled(user *models.User,
 		}
 
 		if err := srv.keyValueService.PutString(&models.KeyStringValue{
-			Key:   fmt.Sprintf("%s_%s", config.KeySubscriptionNotificationSent, u.ID),
+			Key:   models.UserScopedKey(u.ID, config.KeySubscriptionNotificationSent),
 			Value: time.Now().Format(time.RFC822Z),
 		}); err != nil {
 			config.Log().Error("failed to update subscription notification status key-value for user", "userID", u.ID, "error", err)
@@ -233,9 +232,14 @@ func (srv *MiscService) existsUsersTotalTime() bool {
 }
 
 func (srv *MiscService) existsSubscriptionNotifications() bool {
-	results, err := srv.keyValueService.GetByPrefix(config.KeySubscriptionNotificationSent)
+	results, err := srv.keyValueService.GetByPrefix(models.UserKeyNamespace)
 	if err != nil {
 		config.Log().Error("failed to fetch notifications key-values", "error", err)
 	}
-	return len(results) > 0
+	for _, kv := range results {
+		if _, key, ok := models.ParseUserScopedKey(kv.Key); ok && key == config.KeySubscriptionNotificationSent {
+			return true
+		}
+	}
+	return false
 }

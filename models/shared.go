@@ -26,6 +26,7 @@ const (
 	OidcRefreshTokenCookieKey = config.CookieKeyOidcRefreshToken
 	OidcProviderCookieKey     = config.CookieKeyOidcProvider
 	PersistentIntervalKey     = "wakapi_summary_interval"
+	UserKeyNamespace          = "user:"
 )
 
 type KeyStringValue struct {
@@ -160,4 +161,24 @@ func (j CustomTime) T() time.Time {
 
 func (j CustomTime) Valid() bool {
 	return j.T().Unix() >= 0
+}
+
+func UserScopedKey(userId, key string) string {
+	return fmt.Sprintf("%s%s:%s", UserKeyNamespace, userId, key)
+}
+
+func UserScopedKeyPrefix(userId string) string {
+	return fmt.Sprintf("%s%s:", UserKeyNamespace, userId)
+}
+
+func ParseUserScopedKey(key string) (userId, name string, ok bool) {
+	rest, found := strings.CutPrefix(key, UserKeyNamespace)
+	if !found {
+		return "", "", false
+	}
+	userId, name, found = strings.Cut(rest, ":")
+	if !found || userId == "" || name == "" {
+		return "", "", false
+	}
+	return userId, name, true
 }
