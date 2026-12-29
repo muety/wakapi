@@ -225,7 +225,7 @@ func (w *WakatimeDumpImporter) withHeaders(req *http.Request) *http.Request {
 }
 
 func streamDumpDays(r io.Reader, callback func(*wakatime.JsonExportDay) error) error {
-	// stream day by day to prevent having to materialiize the entire (potentially gigabytes large) dump at once into memory, see https://github.com/muety/wakapi/issues/1030
+	// stream day by day to prevent having to materialize the entire (potentially gigabytes large) dump at once into memory, see https://github.com/muety/wakapi/issues/1030
 	// inspired by https://pkg.go.dev/encoding/json#example-Decoder.Decode-Stream
 	dec := json.NewDecoder(r)
 
@@ -249,7 +249,10 @@ func streamDumpDays(r io.Reader, callback func(*wakatime.JsonExportDay) error) e
 
 		if key != "days" {
 			// silently consume but ignore all keys we don't care about
-			if err := skipJsonValue(dec); err != nil {
+			// note that this will actually materialize into memory, so technically, if there were any very large nested objects besides "days", this might lead to memory exhaustion
+			// in practice, this shouldn't happen though, because there's nothing else big besides "days"
+			var raw json.RawMessage
+			if err := dec.Decode(&raw); err != nil {
 				return err
 			}
 			continue
@@ -288,61 +291,6 @@ func streamDumpDays(r io.Reader, callback func(*wakatime.JsonExportDay) error) e
 	}
 	if delim, ok := tok.(json.Delim); !ok || delim != '}' {
 		return errors.New("expected closing '}' for JSON object")
-	}
-
-	return nil
-}
-
-func skipJsonValue(dec *json.Decoder) error {
-	// consumes the next json value (nested object or array) so caller can go on iterating over tokens until they get to the one they're interested ini
-	tok, err := dec.Token()
-	if err != nil {
-		return err
-	}
-
-	delim, ok := tok.(json.Delim)
-	if !ok {
-		return nil // neither an object nor an array, but just a plain literal -> consumed it, done here
-	}
-
-	switch delim {
-	case '{':
-		// an object -> consume everything until the end of the object (until reaching the closing token)
-		for dec.More() {
-			keyToken, err := dec.Token()
-			if err != nil {
-				return err
-			}
-			if _, ok := keyToken.(string); !ok {
-				return errors.New("expected JSON object key")
-			}
-			if err := skipJsonValue(dec); err != nil {
-				return err
-			}
-		}
-		endTok, err := dec.Token()
-		if err != nil {
-			return err
-		}
-		if end, ok := endTok.(json.Delim); !ok || end != '}' {
-			return errors.New("expected closing '}' for JSON object")
-		}
-	case '[':
-		// an object -> consume everything until the end of the array (until reaching the closing token)
-		for dec.More() {
-			if err := skipJsonValue(dec); err != nil {
-				return err
-			}
-		}
-		endTok, err := dec.Token()
-		if err != nil {
-			return err
-		}
-		if end, ok := endTok.(json.Delim); !ok || end != ']' {
-			return errors.New("expected closing ']' for JSON array")
-		}
-	default:
-		return errors.New("unexpected JSON delimiter")
 	}
 
 	return nil
