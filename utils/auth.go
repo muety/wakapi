@@ -49,7 +49,7 @@ func ExtractBearerAuth(r *http.Request) (key string, err error) {
 // password hashing
 
 func ComparePassword(hashed, plain, pepper string) bool {
-	if hashed[0:10] == "$argon2id$" {
+	if strings.HasPrefix(hashed, "$argon2id$") {
 		return CompareArgon2Id(hashed, plain, pepper)
 	}
 	return CompareBcrypt(hashed, plain, pepper)
