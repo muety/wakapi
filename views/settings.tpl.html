@@ -105,7 +105,7 @@
                         </span>
                     </div>
                     <div class="w-1/2 ml-4">
-                        <input class="input-default {{ if .User.HasActiveSubscription }}cursor-not-allowed{{ end }}"
+                        <input class="input-default"
                                type="email" id="email"
                                name="email" placeholder="Enter your e-mail address"
                                value="{{ .User.Email }}"
@@ -1133,7 +1133,7 @@
                         </span>
                     </div>
                     <div class="w-1/2 ml-4 gap-x-2 flex items-center">
-                        <input class="input-default {{ if .User.HasActiveSubscription }}cursor-not-allowed{{ end }}"
+                        <input class="input-default"
                                type="text" id="new_userid"
                                name="new_userid" placeholder="Choose new username ..." style="width: auto;">
                         <button type="button" class="btn-danger ml-1" @click.stop="confirmChangeUsername">Apply</button>
