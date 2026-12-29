@@ -38,9 +38,18 @@ func NewWakatimeDumpImporter(authHeader string) *WakatimeDumpImporter {
 	}
 }
 
-func (w *WakatimeDumpImporter) Import(user *models.User, minFrom time.Time, maxTo time.Time) (<-chan *models.Heartbeat, error) {
+func (w *WakatimeDumpImporter) Import(user *models.User, minFrom time.Time, maxTo time.Time) (*ImportStream, error) {
 	out := make(chan *models.Heartbeat)
+	errOut := make(chan error, 1)
 	slog.Info("running wakatime dump import for user", "userID", user.ID)
+
+	finish := func(err error) {
+		if err != nil {
+			errOut <- err
+		}
+		close(out)
+		close(errOut)
+	}
 
 	url := config.WakatimeApiUrl + config.WakatimeApiDataDumpUrl // this importer only works with wakatime currently, so no point in using user's custom wakatime api url
 	req, _ := http.NewRequest(http.MethodPost, url, bytes.NewBuffer([]byte(`{ "type": "heartbeats", "email_when_finished": false }`)))
@@ -90,19 +99,24 @@ func (w *WakatimeDumpImporter) Import(user *models.User, minFrom time.Time, maxT
 	onDumpFailed := func(err error, user *models.User) {
 		config.Log().Error("fetching data dump for user failed", "userID", user.ID, "error", err)
 		readyPollTimer.Stop()
-		close(out)
+		finish(err)
 	}
 
 	onDumpReady := func(dump *wakatime.DataDumpData, user *models.User, out chan *models.Heartbeat) {
 		config.Log().Info("data dump for user is available for download", "userID", user.ID)
 		readyPollTimer.Stop()
-		defer close(out)
+
+		var importErr error
+		defer func() {
+			finish(importErr)
+		}()
 
 		// download
 		req, _ := http.NewRequest(http.MethodGet, dump.DownloadUrl, nil)
 		res, err := utils.RaiseForStatus((&http.Client{Timeout: 5 * time.Minute}).Do(req))
 		if err != nil {
 			config.Log().Error("failed to download data dump", "url", dump.DownloadUrl, "error", err)
+			importErr = err
 			return
 		}
 		defer res.Body.Close()
@@ -113,6 +127,7 @@ func (w *WakatimeDumpImporter) Import(user *models.User, minFrom time.Time, maxT
 		var data wakatime.JsonExportViewModel
 		if err := json.NewDecoder(res.Body).Decode(&data); err != nil {
 			config.Log().Error("failed to decode data dump for user", "userID", user.ID, "url", dump.DownloadUrl, "error", err)
+			importErr = err
 			return
 		}
 
@@ -120,11 +135,13 @@ func (w *WakatimeDumpImporter) Import(user *models.User, minFrom time.Time, maxT
 		var userAgents map[string]*wakatime.UserAgentEntry
 		if userAgents, err = fetchUserAgents(config.WakatimeApiUrl, w.authHeader); err != nil {
 			config.Log().Error("failed to fetch user agents while importing wakatime heartbeats", "userID", user.ID, "error", err)
+			importErr = err
 			return
 		}
 		var machinesNames map[string]*wakatime.MachineEntry
 		if machinesNames, err = fetchMachineNames(config.WakatimeApiUrl, w.authHeader); err != nil {
 			config.Log().Error("failed to fetch machine names while importing wakatime heartbeats", "userID", user.ID, "error", err)
+			importErr = err
 			return
 		}
 
@@ -152,10 +169,16 @@ func (w *WakatimeDumpImporter) Import(user *models.User, minFrom time.Time, maxT
 		}
 	}, 10*time.Second)
 
-	return out, nil
+	if err != nil {
+		close(out)
+		close(errOut)
+		return nil, err
+	}
+
+	return &ImportStream{Heartbeats: out, Errors: errOut}, nil
 }
 
-func (w *WakatimeDumpImporter) ImportAll(user *models.User) (<-chan *models.Heartbeat, error) {
+func (w *WakatimeDumpImporter) ImportAll(user *models.User) (*ImportStream, error) {
 	return w.Import(user, config.BeginningOfWakatime(), time.Now())
 }
 

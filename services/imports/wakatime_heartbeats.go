@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/alitto/pond/v2"
@@ -19,7 +20,6 @@ import (
 	"github.com/muety/wakapi/config"
 	"github.com/muety/wakapi/models"
 	wakatime "github.com/muety/wakapi/models/compat/wakatime/v1"
-	"go.uber.org/atomic"
 )
 
 const OriginWakatime = models.HeartbeatOriginWakatime
@@ -47,17 +47,28 @@ func NewWakatimeHeartbeatImporter(authHeader string) *WakatimeHeartbeatsImporter
 	}
 }
 
-func (w *WakatimeHeartbeatsImporter) Import(user *models.User, minFrom time.Time, maxTo time.Time) (<-chan *models.Heartbeat, error) {
+func (w *WakatimeHeartbeatsImporter) Import(user *models.User, minFrom time.Time, maxTo time.Time) (*ImportStream, error) {
 	out := make(chan *models.Heartbeat)
+	errOut := make(chan error, 1)
 
 	process := func(user *models.User, minFrom time.Time, maxTo time.Time, out chan *models.Heartbeat) {
 		slog.Info("running wakatime import for user", "userID", user.ID)
+
+		var importErr error
+		defer func() {
+			if importErr != nil {
+				errOut <- importErr
+			}
+			close(out)
+			close(errOut)
+		}()
 
 		baseUrl := user.WakaTimeURL(config.WakatimeApiUrl)
 
 		startDate, endDate, err := w.fetchRange(baseUrl)
 		if err != nil {
 			config.Log().Error("failed to fetch date range while importing wakatime heartbeats", "userID", user.ID, "error", err)
+			importErr = err
 			return
 		}
 
@@ -74,6 +85,7 @@ func (w *WakatimeHeartbeatsImporter) Import(user *models.User, minFrom time.Time
 		} else if strings.Contains(baseUrl, "wakatime.com") {
 			// when importing from wakatime, resolving user agents is mandatorily required
 			config.Log().Error("failed to fetch user agents while importing wakatime heartbeats", "userID", user.ID, "error", err)
+			importErr = err
 			return
 		}
 
@@ -83,13 +95,26 @@ func (w *WakatimeHeartbeatsImporter) Import(user *models.User, minFrom time.Time
 		} else if strings.Contains(baseUrl, "wakatime.com") {
 			// when importing from wakatime, resolving machine names is mandatorily required
 			config.Log().Error("failed to fetch machine names while importing wakatime heartbeats", "userID", user.ID, "error", err)
+			importErr = err
 			return
 		}
 
 		days := generateDays(startDate, endDate)
 
-		c := atomic.NewUint32(uint32(len(days)))
 		wp := pond.NewPool(maxWorkers)
+
+		// only keep the first error, but let auth errors take precedence over any other error
+		var (
+			errMu    sync.Mutex
+			firstErr error
+		)
+		recordError := func(err error) {
+			errMu.Lock()
+			defer errMu.Unlock()
+			if firstErr == nil || (errors.Is(err, ErrWakatimeAuth) && !errors.Is(firstErr, ErrWakatimeAuth)) {
+				firstErr = err
+			}
+		}
 
 		for _, d := range days {
 			d := d // https://github.com/golang/go/wiki/CommonMistakes#using-reference-to-loop-iterator-variable
@@ -101,6 +126,7 @@ func (w *WakatimeHeartbeatsImporter) Import(user *models.User, minFrom time.Time
 				heartbeats, err := w.fetchHeartbeats(d, baseUrl)
 				if err != nil {
 					config.Log().Error("failed to fetch heartbeats for day and user", "day", d, "userID", user.ID, "error", err)
+					recordError(err)
 				}
 
 				for _, h := range heartbeats {
@@ -110,14 +136,11 @@ func (w *WakatimeHeartbeatsImporter) Import(user *models.User, minFrom time.Time
 					}
 					out <- hb
 				}
-
-				if c.Dec() == 0 {
-					close(out)
-				}
 			})
 		}
 
 		wp.StopAndWait()
+		importErr = firstErr
 	}
 
 	if minDataAge := user.MinDataAge(); minFrom.Before(minDataAge) {
@@ -129,12 +152,13 @@ func (w *WakatimeHeartbeatsImporter) Import(user *models.User, minFrom time.Time
 		process(user, minFrom, maxTo, out)
 	}); err != nil {
 		config.Log().Error("failed to dispatch wakatime import job for user", "userID", user.ID, "error", err)
+		return nil, err
 	}
 
-	return out, nil
+	return &ImportStream{Heartbeats: out, Errors: errOut}, nil
 }
 
-func (w *WakatimeHeartbeatsImporter) ImportAll(user *models.User) (<-chan *models.Heartbeat, error) {
+func (w *WakatimeHeartbeatsImporter) ImportAll(user *models.User) (*ImportStream, error) {
 	return w.Import(user, config.BeginningOfWakatime(), time.Now())
 }
 

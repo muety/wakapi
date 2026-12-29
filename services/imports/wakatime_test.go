@@ -1,10 +1,12 @@
 package imports
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"testing"
+	"time"
 
 	"github.com/muety/wakapi/config"
 	"github.com/muety/wakapi/models"
@@ -85,6 +87,55 @@ func (suite *WakatimeImporterTestSuite) TestCheckUrl() {
 				suite.NoError(err)
 			}
 		})
+	}
+}
+
+func (suite *WakatimeImporterTestSuite) TestHeartbeatsImporter_PropagatesStreamError() {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+
+	stream, err := NewWakatimeHeartbeatImporter("Basic dGVzdC1rZXk=").Import(&models.User{ID: "user", WakatimeApiUrl: srv.URL}, time.Now().Add(-time.Hour), time.Now())
+	suite.Require().NoError(err)
+
+	for range stream.Heartbeats {
+		suite.Fail("unexpected heartbeat")
+	}
+
+	select {
+	case streamErr := <-stream.Errors:
+		suite.ErrorIs(streamErr, ErrWakatimeAuth)
+	case <-time.After(time.Second):
+		suite.Fail("timed out waiting for import error")
+	}
+}
+
+func (suite *WakatimeImporterTestSuite) TestHeartbeatsImporter_PropagatesDayFetchError() {
+	// simulate an api where fetching the date range succeeds, but fetching heartbeats for any day fails with an auth error
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == config.WakatimeApiHeartbeatsUrl {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		today := time.Now().Format(config.SimpleDateFormat)
+		_, _ = w.Write([]byte(fmt.Sprintf(`{ "data": { "range": { "start_date": "%s", "end_date": "%s" } } }`, today, today)))
+	}))
+	defer srv.Close()
+
+	stream, err := NewWakatimeHeartbeatImporter("Basic dGVzdC1rZXk=").Import(&models.User{ID: "user", WakatimeApiUrl: srv.URL}, time.Now().Add(-time.Hour), time.Now())
+	suite.Require().NoError(err)
+
+	for range stream.Heartbeats {
+		suite.Fail("unexpected heartbeat")
+	}
+
+	select {
+	case streamErr := <-stream.Errors:
+		suite.ErrorIs(streamErr, ErrWakatimeAuth)
+	case <-time.After(time.Second):
+		suite.Fail("timed out waiting for import error")
 	}
 }
 

@@ -983,8 +983,21 @@ func (h *SettingsHandler) actionImportWakatime(w http.ResponseWriter, r *http.Re
 
 		countBefore, _ := h.heartbeatSrvc.CountByUser(user)
 
+		// import errors can occur either synchronously (e.g. auth failure right upon start) or asynchronously via a stream (e.g. decoding downloaded json dump)
+		handleImportError := func(err error) {
+			conf.Log().Error("wakatime import for user failed", "userID", user.ID, "error", err)
+
+			// if import failed due to authorization errors, reset the user's wakatime connection (clear token) and notify them, so that they can reconnect
+			if errors.Is(err, imports.ErrWakatimeAuth) {
+				conf.EventBus().Publish(hub.Message{
+					Name:   conf.EventWakatimeFailure,
+					Fields: map[string]interface{}{conf.FieldUser: user, conf.FieldPayload: 1},
+				})
+			}
+		}
+
 		var (
-			stream      <-chan *models.Heartbeat
+			stream      *imports.ImportStream
 			importError error
 		)
 		if latest, err := h.heartbeatSrvc.GetLatestByOriginAndUser(imports.OriginWakatime, user); latest == nil || err != nil {
@@ -994,15 +1007,7 @@ func (h *SettingsHandler) actionImportWakatime(w http.ResponseWriter, r *http.Re
 			stream, importError = importer.Import(user, latest.Time.T(), time.Now())
 		}
 		if importError != nil {
-			conf.Log().Error("wakatime import for user failed", "userID", user.ID, "error", importError)
-
-			// if import failed due to authorization errors, reset the user's wakatime connection (clear token) and notify them, so that they can reconnect
-			if errors.Is(importError, imports.ErrWakatimeAuth) {
-				conf.EventBus().Publish(hub.Message{
-					Name:   conf.EventWakatimeFailure,
-					Fields: map[string]interface{}{conf.FieldUser: user, conf.FieldPayload: 1},
-				})
-			}
+			handleImportError(importError)
 			return
 		}
 
@@ -1018,7 +1023,7 @@ func (h *SettingsHandler) actionImportWakatime(w http.ResponseWriter, r *http.Re
 			}
 		}
 
-		for hb := range stream {
+		for hb := range stream.Heartbeats {
 			count++
 			t := hb.Time.T()
 			if minImported.IsZero() || t.Before(minImported) {
@@ -1038,24 +1043,36 @@ func (h *SettingsHandler) actionImportWakatime(w http.ResponseWriter, r *http.Re
 			insert(batch)
 		}
 
+		if err := <-stream.Errors; err != nil {
+			importError = err
+			handleImportError(err)
+		}
+
 		countAfter, _ := h.heartbeatSrvc.CountByUser(user)
 		slog.Info("downloaded heartbeats for user", "count", count, "userID", user.ID, "importedCount", countAfter-countBefore)
 
-		h.finalizeImport(user, r, minImported, maxImported)
+		// the import may have failed entirely (then nothing was imported) or only after some heartbeats were already imported
+		partialSuccess := importError != nil && !minImported.IsZero()
+		// finalize if the import fully succeeded, or if it partially succeeded before failing
+		if importError == nil || partialSuccess {
+			h.finalizeImport(user, r, minImported, maxImported)
 
-		// to be precise, getting here doesn't necessarily mean the import was successful, it only means the channel had been consumed
-		// an internal importer failure would still get us here (TODO: fix)
+			if !user.HasData {
+				user.HasData = true
+				if _, err := h.userSrvc.Update(user); err != nil {
+					conf.Log().Request(r).Error("failed to set 'has_data' flag for user", "userID", user.ID, "error", err)
+				}
+			}
+		}
+
+		if importError != nil {
+			return
+		}
+
 		h.keyValueSrvc.PutString(&models.KeyStringValue{
 			Key:   kvKeyLastImportSuccess,
 			Value: time.Now().Format(time.RFC822),
 		})
-
-		if !user.HasData {
-			user.HasData = true
-			if _, err := h.userSrvc.Update(user); err != nil {
-				conf.Log().Request(r).Error("failed to set 'has_data' flag for user", "userID", user.ID, "error", err)
-			}
-		}
 
 		if user.Email != "" {
 			if err := h.mailSrvc.SendImportNotification(user, time.Now().Sub(start), int(countAfter-countBefore)); err != nil {

@@ -20,7 +20,7 @@ func NewWakatimeImporter(authHeader string, forceLegacy bool) *WakatimeImporter 
 	return &WakatimeImporter{authHeader: authHeader, forceLegacy: forceLegacy}
 }
 
-func (w *WakatimeImporter) Import(user *models.User, minFrom time.Time, maxTo time.Time) (<-chan *models.Heartbeat, error) {
+func (w *WakatimeImporter) Import(user *models.User, minFrom time.Time, maxTo time.Time) (*ImportStream, error) {
 	if err := w.Validate(user); err != nil {
 		return nil, err
 	}
@@ -30,7 +30,7 @@ func (w *WakatimeImporter) Import(user *models.User, minFrom time.Time, maxTo ti
 	return NewWakatimeHeartbeatImporter(w.authHeader).Import(user, minFrom, maxTo)
 }
 
-func (w *WakatimeImporter) ImportAll(user *models.User) (<-chan *models.Heartbeat, error) {
+func (w *WakatimeImporter) ImportAll(user *models.User) (*ImportStream, error) {
 	if err := w.Validate(user); err != nil {
 		return nil, err
 	}
