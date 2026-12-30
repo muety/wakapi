@@ -10,6 +10,7 @@ import (
 	"github.com/muety/wakapi/models"
 	"github.com/muety/wakapi/utils"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type HeartbeatRepository struct {
@@ -50,6 +51,7 @@ func (r *HeartbeatRepository) UpdateColumnsBatch(heartbeats []*models.Heartbeat,
 					Model(&models.Heartbeat{}).
 					Where("id = ? AND user_id = ?", hb.ID, hb.UserID).
 					Select(columns).
+					Omit(clause.Associations).
 					Updates(hb).Error; err != nil {
 					return err
 				}

@@ -19,3 +19,6 @@ Here's an unordered, non-comprehensive collection of conventions for this projec
 - Don't install or update dependencies yourself, but ask the prompting user to.
 - Don't run any Docker containers or third-party services yourself without asking for permission.
 - When GoLand MCP is available, prefer using it's tools over plain (`grep`, `sed`, etc.) commands where sensible.
+
+## Code gotchas
+- When inserting entities, GORM will also [upsert associated entities](https://gorm.io/docs/create.html#Create-With-Associations) by default, e.g. recreate / "resurrect" a user that had just been deleted (happened in [#1034](https://github.com/muety/wakapi/issues/1034)). Usually, we wouldn't want this, which is why we started to set `Omit(clause.Associations)` in some repo methods where there's a risk (e.g. non-nil `User` property). This should be kept in mind whenever working on `Create()` / `Update()` queries in repos. Also, when omitting association upserts, GORM won't automatically stamp the foreign key column from the associated object (e.g. won't set `user_id = user.ID`), so make sure its set explicitly. 

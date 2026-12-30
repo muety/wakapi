@@ -118,6 +118,7 @@ func InsertBatchChunked[T any](data []T, model T, db *gorm.DB, txPerBatch bool) 
 
 func insertBatch[T any](data []T, model T, db *gorm.DB) error {
 	if err := db.
+		Omit(clause.Associations).
 		Clauses(clause.OnConflict{
 			DoNothing: true,
 		}).

@@ -4,6 +4,7 @@ import (
 	"errors"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/muety/wakapi/config"
 	"github.com/muety/wakapi/models"
@@ -57,7 +58,7 @@ func (r *ApiKeyRepository) Insert(key *models.ApiKey) (*models.ApiKey, error) {
 	if !key.IsValid() {
 		return nil, errors.New("invalid API key")
 	}
-	result := r.db.Create(key)
+	result := r.db.Omit(clause.Associations).Create(key)
 	if err := result.Error; err != nil {
 		return nil, err
 	}

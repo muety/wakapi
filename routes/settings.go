@@ -1295,9 +1295,11 @@ func (h *SettingsHandler) actionAddApiKey(w http.ResponseWriter, r *http.Request
 	}
 
 	apiKey := uuid.NewV4().String()
+	user := middlewares.GetPrincipal(r)
 
 	if _, err := h.apiKeySrvc.Create(&models.ApiKey{
-		User:     middlewares.GetPrincipal(r),
+		User:     user,
+		UserID:   user.ID, // needed when omitting association upserts on the repo
 		Label:    r.PostFormValue("api_name"),
 		ApiKey:   apiKey,
 		ReadOnly: r.PostFormValue("api_readonly") == "true",
