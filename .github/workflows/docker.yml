@@ -47,7 +47,6 @@ jobs:
             n1try/wakapi
           tags: |
             latest
-            alpine
             type=semver,pattern={{major}}
             type=semver,pattern={{major}}.{{minor}}
             type=semver,pattern={{version}}
