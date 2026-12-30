@@ -418,9 +418,6 @@ func (srv *UserService) GenerateUnsubscribeToken(user *models.User) (*models.Use
 func (srv *UserService) Delete(user *models.User) error {
 	srv.FlushUserCache(user.ID)
 
-	user.ReportsWeekly = false
-	srv.notifyUpdate(user)
-
 	return srv.repository.RunInTx(func(tx *gorm.DB) error {
 		if err := srv.repository.DeleteTx(user, tx); err != nil {
 			return err

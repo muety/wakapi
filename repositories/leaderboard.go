@@ -17,6 +17,7 @@ func NewLeaderboardRepository(db *gorm.DB) *LeaderboardRepository {
 
 func (r *LeaderboardRepository) InsertBatch(items []*models.LeaderboardItem) error {
 	if err := r.db.
+		Omit(clause.Associations). // see https://github.com/muety/wakapi/issues/1034
 		Clauses(clause.OnConflict{DoNothing: true}).
 		Create(&items).Error; err != nil {
 		return err
