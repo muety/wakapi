@@ -42,7 +42,7 @@ type IHeartbeatRepository interface {
 	GetLatestByUser(*models.User) (*models.Heartbeat, error)
 	GetLatestByOriginAndUser(string, *models.User) (*models.Heartbeat, error)
 	GetLatestByUserWithin(string, map[string][]string, time.Time, time.Time) (*models.Heartbeat, error)
-	StreamWithin(time.Time, time.Time, *models.User) (chan *models.Heartbeat, error)
+	StreamWithin(time.Time, time.Time, *models.User, ...QueryOption) (chan *models.Heartbeat, error)
 	StreamWithinByFilters(time.Time, time.Time, *models.User, map[string][]string) (chan *models.Heartbeat, error)
 	StreamWithinBatched(time.Time, time.Time, *models.User, int) (chan []*models.Heartbeat, error)
 	StreamByUserBatched(*models.User, int) (chan []*models.Heartbeat, error)

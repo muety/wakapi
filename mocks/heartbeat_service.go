@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/muety/wakapi/models"
+	"github.com/muety/wakapi/repositories"
 	"github.com/muety/wakapi/utils"
 	"github.com/stretchr/testify/mock"
 )
@@ -52,8 +53,8 @@ func (m *HeartbeatServiceMock) StreamAllWithin(t time.Time, t2 time.Time, u *mod
 	return args.Get(0).(chan *models.Heartbeat), args.Error(1)
 }
 
-func (m *HeartbeatServiceMock) StreamAllWithinRaw(t time.Time, t2 time.Time, u *models.User) (chan *models.Heartbeat, error) {
-	args := m.Called(t, t2, u)
+func (m *HeartbeatServiceMock) StreamAllWithinRaw(t time.Time, t2 time.Time, u *models.User, opts ...repositories.QueryOption) (chan *models.Heartbeat, error) {
+	args := m.Called(t, t2, u, opts)
 	return args.Get(0).(chan *models.Heartbeat), args.Error(1)
 }
 

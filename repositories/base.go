@@ -14,6 +14,12 @@ import (
 
 const chunkSize = 1024 // 4096 worked fine for mysql, but not for sqlite
 
+type QueryOption func(*queryOptions)
+
+type queryOptions struct {
+	columns []string
+}
+
 type BaseRepository struct {
 	db *gorm.DB
 }
@@ -166,6 +172,26 @@ func streamRowsBatched[T any](rows *sql.Rows, channel chan []*T, db *gorm.DB, ba
 	if len(buffer) > 0 {
 		channel <- buffer
 	}
+}
+
+// WithColumns restricts which columns are selected. Callers must only rely on the selected fields being populated.
+func WithColumns(columns ...string) QueryOption {
+	return func(o *queryOptions) {
+		o.columns = append([]string(nil), columns...)
+	}
+}
+
+func applyQueryOptions(q *gorm.DB, opts ...QueryOption) *gorm.DB {
+	o := &queryOptions{}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(o)
+		}
+	}
+	if len(o.columns) > 0 {
+		q = q.Select(o.columns)
+	}
+	return q
 }
 
 func filteredQuery(q *gorm.DB, filterMap map[string][]string) *gorm.DB {

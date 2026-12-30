@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/muety/wakapi/models"
+	"github.com/muety/wakapi/repositories"
 	"github.com/stretchr/testify/mock"
 )
 
@@ -94,8 +95,8 @@ func (m *HeartbeatRepositoryMock) GetLatestByOriginAndUser(origin string, user *
 	return nil, args.Error(1)
 }
 
-func (m *HeartbeatRepositoryMock) StreamWithin(from, to time.Time, user *models.User) (chan *models.Heartbeat, error) {
-	args := m.Called(from, to, user)
+func (m *HeartbeatRepositoryMock) StreamWithin(from, to time.Time, user *models.User, opts ...repositories.QueryOption) (chan *models.Heartbeat, error) {
+	args := m.Called(from, to, user, opts)
 	if args.Get(0) != nil {
 		return args.Get(0).(chan *models.Heartbeat), args.Error(1)
 	}

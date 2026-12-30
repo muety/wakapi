@@ -9,6 +9,7 @@ import (
 
 	"github.com/muety/wakapi/models"
 	"github.com/muety/wakapi/models/types"
+	"github.com/muety/wakapi/repositories"
 	"github.com/muety/wakapi/utils"
 )
 
@@ -59,7 +60,7 @@ type IHeartbeatService interface {
 	GetLatestByFilters(*models.User, *models.Filters, bool, time.Time) (*models.Heartbeat, error)
 	GetEntitySetByUser(uint8, string) ([]string, error)
 	StreamAllWithin(time.Time, time.Time, *models.User) (chan *models.Heartbeat, error)
-	StreamAllWithinRaw(time.Time, time.Time, *models.User) (chan *models.Heartbeat, error)
+	StreamAllWithinRaw(time.Time, time.Time, *models.User, ...repositories.QueryOption) (chan *models.Heartbeat, error)
 	StreamAllWithinByFilters(time.Time, time.Time, *models.User, *models.Filters) (chan *models.Heartbeat, error)
 	DeleteBefore(time.Time) error
 	DeleteByUser(*models.User) error

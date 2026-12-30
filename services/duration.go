@@ -24,6 +24,12 @@ import (
 const heartbeatPadding = 0 * time.Second
 const generateDurationsInterval = 12 * time.Hour
 
+// keep in sync with the fields read by NewDurationFromHeartbeat and IsExcludedFromDurations
+// related to the perf improvement proposed in https://github.com/muety/wakapi/issues/1025
+var heartbeatDurationColumns = []string{
+	"user_id", "time", "type", "category", "project", "language", "editor", "branch", "entity", "operating_system", "machine", "ai_model",
+}
+
 type DurationService struct {
 	config                 *config.Config
 	eventBus               *hub.Hub
@@ -260,7 +266,7 @@ func (srv *DurationService) getCached(from, to time.Time, user *models.User, fil
 func (srv *DurationService) getLive(from, to time.Time, user *models.User, interval time.Duration, includeEntities bool) (models.Durations, error) {
 	heartbeatsTimeout := interval
 
-	heartbeats, err := srv.heartbeatService.StreamAllWithinRaw(from, to, user)
+	heartbeats, err := srv.heartbeatService.StreamAllWithinRaw(from, to, user, repositories.WithColumns(heartbeatDurationColumns...))
 	if err != nil {
 		return nil, err
 	}

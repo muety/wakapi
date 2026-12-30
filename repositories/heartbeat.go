@@ -103,10 +103,10 @@ func (r *HeartbeatRepository) GetWithin(from, to time.Time, user *models.User) (
 	return heartbeats, nil
 }
 
-func (r *HeartbeatRepository) StreamWithin(from, to time.Time, user *models.User) (chan *models.Heartbeat, error) {
+func (r *HeartbeatRepository) StreamWithin(from, to time.Time, user *models.User, opts ...QueryOption) (chan *models.Heartbeat, error) {
 	out := make(chan *models.Heartbeat)
 
-	rows, err := r.buildTimeFilteredQuery(user.ID, from.Local(), to.Local()).Rows()
+	rows, err := applyQueryOptions(r.buildTimeFilteredQuery(user.ID, from.Local(), to.Local()), opts...).Rows()
 	if err != nil {
 		return nil, err
 	}

@@ -167,3 +167,46 @@ func (suite *HeartbeatRepositoryTestSuite) TestGetLatestByUserWithin() {
 	suite.Require().NotNil(latest)
 	assert.Equal(suite.T(), "a.go", latest.Entity)
 }
+
+func (suite *HeartbeatRepositoryTestSuite) TestStreamWithinWithColumns() {
+	created := suite.TestStartTime.Add(20 * time.Hour)
+	hb := &models.Heartbeat{
+		UserID:    suite.TestUser.ID,
+		Entity:    "partial.go",
+		Project:   "project",
+		Language:  "Go",
+		Machine:   "laptop",
+		Type:      models.HeartbeatTypeFile,
+		Time:      models.CustomTime(created),
+		CreatedAt: models.CustomTime(created),
+	}
+	hb.Hashed()
+	suite.Require().NoError(suite.TestDb.Create(hb).Error)
+	suite.T().Cleanup(func() { suite.NoError(suite.TestDb.Delete(hb).Error) })
+
+	repo := NewHeartbeatRepository(suite.TestDb)
+	collect := func(opts ...QueryOption) []*models.Heartbeat {
+		ch, err := repo.StreamWithin(created.Add(-time.Minute), created.Add(time.Minute), suite.TestUser, opts...)
+		suite.Require().NoError(err)
+		var result []*models.Heartbeat
+		for h := range ch {
+			result = append(result, h)
+		}
+		return result
+	}
+
+	full := collect()
+	suite.Require().Len(full, 1)
+	assert.Equal(suite.T(), "partial.go", full[0].Entity)
+	assert.Equal(suite.T(), "project", full[0].Project)
+	assert.Equal(suite.T(), "Go", full[0].Language)
+	assert.Equal(suite.T(), "laptop", full[0].Machine)
+
+	partial := collect(WithColumns("entity"))
+	suite.Require().Len(partial, 1)
+	assert.Equal(suite.T(), "partial.go", partial[0].Entity)
+	assert.Empty(suite.T(), partial[0].Project)
+	assert.Empty(suite.T(), partial[0].Language)
+	assert.Empty(suite.T(), partial[0].Machine)
+	assert.Empty(suite.T(), partial[0].Type)
+}
